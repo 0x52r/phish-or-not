@@ -9,7 +9,7 @@ Analyzes classic phishing signals in a URL and explains, in Portuguese
 and English, why the link does (or doesn't) look like a scam.
 
 Usage / Uso:
-    python3 phish_or_not.py <url> [--lang en|pt|both] [--resolve] [--no-resolve]
+    python3 phish_or_not.py <url> [--lang en|pt|both] [--json] [--resolve] [--no-resolve]
 
 Shortened links are resolved automatically (redirect chain followed safely,
 without downloading page content) so the real destination gets scored too.
@@ -40,16 +40,38 @@ from urllib.parse import unquote, urljoin, urlparse
 # Marcas muito imitadas em golpes no Brasil e no mundo.
 # Brands commonly impersonated in scams (Brazil + global).
 BRANDS: dict[str, list[str]] = {
+    # Brazil — banks & payments
     "nubank": ["nubank.com.br"],
     "itau": ["itau.com.br"],
     "bradesco": ["bradesco.com.br"],
     "santander": ["santander.com.br"],
     "caixa": ["caixa.gov.br"],
     "bancodobrasil": ["bb.com.br"],
+    "bb": ["bb.com.br"],
+    "inter": ["bancointer.com.br", "inter.co"],
+    "picpay": ["picpay.com"],
+    "sicoob": ["sicoob.com.br"],
+    "sicredi": ["sicredi.com.br"],
+    "c6": ["c6bank.com.br"],
+    "next": ["next.me"],
+    "original": ["original.com.br"],
+    "pagseguro": ["pagseguro.uol.com.br", "pagbank.com.br"],
+    "mercadopago": ["mercadopago.com.br"],
     "pix": ["bcb.gov.br"],
+    # Brazil — government & services
     "gov": ["gov.br"],
+    "receita": ["gov.br"],
     "correios": ["correios.com.br"],
+    "detran": ["detran"],  # many state sites; still useful as signal
+    # Brazil — commerce & platforms
     "mercadolivre": ["mercadolivre.com.br"],
+    "magalu": ["magazineluiza.com.br"],
+    "americanas": ["americanas.com.br"],
+    "shopee": ["shopee.com.br"],
+    "ifood": ["ifood.com.br"],
+    "99": ["99app.com"],
+    "uber": ["uber.com"],
+    # Global
     "amazon": ["amazon.com", "amazon.com.br"],
     "netflix": ["netflix.com"],
     "paypal": ["paypal.com"],
@@ -58,6 +80,8 @@ BRANDS: dict[str, list[str]] = {
     "apple": ["apple.com"],
     "instagram": ["instagram.com"],
     "whatsapp": ["whatsapp.com"],
+    "facebook": ["facebook.com", "fb.com"],
+    "linkedin": ["linkedin.com"],
 }
 
 SHORTENERS = {
@@ -112,6 +136,21 @@ class Report:
             return ("ATENÇÃO — alguns sinais estranhos", "CAUTION — a few odd signals")
         return ("NENHUM SINAL ÓBVIO — mas nunca baixe a guarda",
                 "NO OBVIOUS SIGNS — but never let your guard down")
+
+    def to_dict(self) -> dict:
+        """Machine-readable report (for --json)."""
+        level_pt, level_en = self.level
+        return {
+            "url": self.url,
+            "host": self.host,
+            "score": self.score,
+            "level": {"en": level_en, "pt": level_pt},
+            "redirect_chain": self.chain,
+            "findings": [
+                {"points": f.points, "en": f.en, "pt": f.pt}
+                for f in sorted(self.findings, key=lambda x: -x.points)
+            ],
+        }
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -205,7 +244,6 @@ def resolve_redirects(url: str, max_hops: int = 10, timeout: float = 8.0) -> lis
         else:
             break
     return chain
-
 
 
 def fetch_domain_age_days(domain: str, timeout: float = 8.0) -> int | None:
@@ -329,12 +367,12 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
         if len(brand) >= 4 and normalized != main_label.replace("-", "") and normalized == brand:
             report.add(40,
                        f"O domínio '{main_label}' imita '{brand}' trocando letras por números parecidos (oficial: {official[0]}).",
-                       f"The domain '{main_label}' imitates '{brand}' by swapping letters for look-alike digits (official: {official[0]}).")
+                       f"The domain '{main_label}' imitates '{brand}' by swapping letters for look-alike digits (oficial: {official[0]}).")
             break
         if len(brand) >= 4 and 0 < levenshtein(normalized, brand) <= 2:
             report.add(40,
                        f"O domínio '{main_label}' imita '{brand}' com letras trocadas (oficial: {official[0]}).",
-                       f"The domain '{main_label}' imitates '{brand}' with swapped letters (official: {official[0]}).")
+                       f"The domain '{main_label}' imitates '{brand}' with swapped letters (oficial: {official[0]}).")
             break
 
     # 12. Idade do domínio / Domain age (v0.3) — golpe usa domínio recém-criado.
@@ -441,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("url", help="O link suspeito / The suspicious link")
     parser.add_argument("--lang", choices=["pt", "en", "both"], default="en",
                         help="Output language / Idioma da saída (default/padrão: en)")
+    parser.add_argument("--json", action="store_true",
+                        help="Machine-readable JSON output / Saída JSON")
     parser.add_argument("--resolve", action="store_true",
                         help="Follow redirects for any link / Seguir redirecionamentos de qualquer link")
     parser.add_argument("--no-age", action="store_true",
@@ -451,8 +491,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Never follow redirects (offline) / Nunca seguir redirecionamentos")
     args = parser.parse_args(argv)
     resolve = False if (args.no_resolve or args.offline) else (True if args.resolve else None)
-    print(render(analyze(args.url, resolve=resolve,
-                         check_age=not (args.no_age or args.offline)), args.lang))
+    report = analyze(args.url, resolve=resolve,
+                     check_age=not (args.no_age or args.offline))
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(render(report, args.lang))
     return 0
 
 
