@@ -62,7 +62,7 @@ Portuguese output: `--lang pt` · Both languages: `--lang both` · JSON output: 
 - [x] **v0.1** — CLI analyzer, EN/PT-BR, zero dependencies
 - [x] **v0.2** — Resolve shorteners & follow redirect chains, scoring the real destination
 - [x] **v0.3** — Domain age via RDAP (scams use brand-new domains)
-- [x] **v0.3.1** — More Brazilian brands, `--json` output, packaging scaffolding
+- [ ] **v0.3.1** — More Brazilian brands, `--json` output, packaging scaffolding, safer brand matching
 - [ ] **v0.4** — Web version: paste a link, get a shareable verdict page
 - [ ] **v1.0** — Browser extension + WhatsApp/Telegram bot
 
@@ -93,6 +93,8 @@ git clone https://github.com/0x52r/phish-or-not.git
 cd phish-or-not
 python3 phish_or_not.py "http://nubank-seguro-login.xyz/verifique-sua-senha" --lang pt
 ```
+
+Saída JSON: `--json` · Seguir redirecionamentos: `--resolve` · Modo offline: `--offline`
 
 ### O que ele verifica
 
