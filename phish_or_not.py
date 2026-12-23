@@ -16,7 +16,7 @@ without downloading page content) so the real destination gets scored too.
 Links encurtados são resolvidos automaticamente (cadeia de redirecionamentos
 seguida com segurança, sem baixar o conteúdo da página).
 
-Sem dependências externas / No external dependencies (Python 3.9+).
+Sem dependências externas / No external dependencies (Python 3.10+).
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ BRANDS: dict[str, list[str]] = {
     "bancodobrasil": ["bb.com.br"],
     "bb": ["bb.com.br"],
     "inter": ["bancointer.com.br", "inter.co"],
-    "picpay": ["picpay.com"],
+    "picpay": ["picpay.com", "picpay.com.br"],
     "sicoob": ["sicoob.com.br"],
     "sicredi": ["sicredi.com.br"],
     "c6": ["c6bank.com.br"],
@@ -58,20 +58,20 @@ BRANDS: dict[str, list[str]] = {
     "original": ["original.com.br"],
     "pagseguro": ["pagseguro.uol.com.br", "pagbank.com.br"],
     "pagbank": ["pagbank.com.br", "pagseguro.uol.com.br"],
-    "mercadopago": ["mercadopago.com.br"],
+    "mercadopago": ["mercadopago.com.br", "mercadopago.com", "mercadopago.com.ar"],
     "pix": ["bcb.gov.br"],
     # Brazil — government & services
     "gov": ["gov.br"],
-    "receita": ["gov.br"],
     "correios": ["correios.com.br"],
-    # detran state sites (detran.<uf>.gov.br) handled specially below
+    "detran": [],  # state sites under *.gov.br; scams use other TLDs
     # Brazil — commerce & platforms
-    "mercadolivre": ["mercadolivre.com.br"],
+    "mercadolivre": ["mercadolivre.com.br", "mercadolibre.com"],
     "magalu": ["magazineluiza.com.br"],
     "americanas": ["americanas.com.br"],
-    "shopee": ["shopee.com.br"],
+    "shopee": ["shopee.com.br", "shopee.com"],
     "ifood": ["ifood.com.br"],
-    "uber": ["uber.com"],
+    "99app": ["99app.com"],
+    "uber": ["uber.com", "uber.com.br"],
     # Global
     "amazon": ["amazon.com", "amazon.com.br"],
     "netflix": ["netflix.com"],
@@ -86,9 +86,15 @@ BRANDS: dict[str, list[str]] = {
 }
 
 # Brands too short/generic for naive substring matching on the full host.
-# For these we only match whole DNS labels (or exact main label).
+# For these we only match whole DNS labels or hyphen-separated tokens.
 SHORT_BRANDS = frozenset({
-    "bb", "c6", "next", "inter", "original", "gov", "pix", "uber",
+    "bb", "c6", "next", "inter", "original", "gov", "pix", "uber", "detran",
+})
+
+# Common words that only count as brand when they are a whole label/token
+# (avoids receitas.com.br, amazonia.com.br, caixadagua.com.br, pineapple.com).
+TOKEN_BRANDS = frozenset({
+    "receita", "amazon", "caixa", "apple",
 })
 
 SHORTENERS = {
@@ -370,24 +376,29 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
         or any(host == o or host.endswith("." + o) for o in all_official)
         # Legitimate state DETRAN sites: detran.<uf>.gov.br
         or (host.startswith("detran.") and host.endswith(".gov.br"))
+        or (host == "detran.gov.br")
     )
 
     if not is_official:
         normalized = main_label.translate(LOOKALIKES).replace("-", "")
         host_labels = {lbl.replace("-", "") for lbl in host.split(".")}
         host_flat = host.replace("-", "").replace(".", "")
+        # Hyphen-separated tokens in every label (login-inter, seguro-bb, …)
+        hyphen_tokens: set[str] = set()
+        for lbl in host.split("."):
+            hyphen_tokens.update(t for t in lbl.split("-") if t)
 
         for brand, official in BRANDS.items():
-            official_hint = official[0]
+            official_hint = official[0] if official else (
+                "detran.<uf>.gov.br" if brand == "detran" else brand
+            )
 
-            # Substring / label match
-            if brand in SHORT_BRANDS:
-                # Short brands: whole labels only, plus hyphenated prefix (inter-login.xyz)
-                labels_raw = host.split(".")
+            if brand in SHORT_BRANDS or brand in TOKEN_BRANDS:
+                # Whole label, exact main label, or hyphen token (prefix or suffix)
                 label_hit = (
                     main_label.replace("-", "") == brand
                     or brand in host_labels
-                    or any(lbl == brand or lbl.startswith(brand + "-") for lbl in labels_raw)
+                    or brand in hyphen_tokens
                 )
             else:
                 label_hit = brand in host_flat
@@ -405,8 +416,8 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
                            f"The domain '{main_label}' imitates '{brand}' by swapping letters for look-alike digits ({official_hint}).")
                 break
 
-            # Edit distance: skip short/generic brands entirely (winter≠inter, user≠uber)
-            if brand in SHORT_BRANDS:
+            # Edit distance: skip short/token brands entirely
+            if brand in SHORT_BRANDS or brand in TOKEN_BRANDS:
                 max_dist = 0
             elif len(brand) >= 6:
                 max_dist = 2
