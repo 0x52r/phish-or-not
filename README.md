@@ -4,7 +4,11 @@
 
 *Cole um link suspeito e receba um veredito em português simples: parece golpe ou não — e por quê.* ([versão em português abaixo](#-em-português))
 
-![Python](https://img.shields.io/badge/Python-3.9%2B-blue) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![Languages](https://img.shields.io/badge/languages-EN%20%7C%20PT--BR-orange)
+![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
+![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+![Languages](https://img.shields.io/badge/languages-EN%20%7C%20PT--BR-orange)
+![License](https://img.shields.io/badge/license-MIT-green)
+![CI](https://img.shields.io/github/actions/workflow/status/0x52r/phish-or-not/tests.yml?branch=main&label=tests)
 
 ## Why
 
@@ -36,7 +40,7 @@ Output:
 💡 When in doubt: don't click. Open the official app or site by typing the address yourself.
 ```
 
-Portuguese output: `--lang pt` · Both languages: `--lang both` · Follow redirects on any link: `--resolve` · Offline mode: `--offline`
+Portuguese output: `--lang pt` · Both languages: `--lang both` · JSON output: `--json` · Follow redirects on any link: `--resolve` · Offline mode: `--offline`
 
 ## What it checks
 
@@ -58,6 +62,7 @@ Portuguese output: `--lang pt` · Both languages: `--lang both` · Follow redire
 - [x] **v0.1** — CLI analyzer, EN/PT-BR, zero dependencies
 - [x] **v0.2** — Resolve shorteners & follow redirect chains, scoring the real destination
 - [x] **v0.3** — Domain age via RDAP (scams use brand-new domains)
+- [x] **v0.3.1** — More Brazilian brands, `--json` output, packaging scaffolding
 - [ ] **v0.4** — Web version: paste a link, get a shareable verdict page
 - [ ] **v1.0** — Browser extension + WhatsApp/Telegram bot
 
