@@ -49,13 +49,13 @@ def test_shortener_resolved_to_scam():
     fake = lambda url: [url, "http://nubank-seguro-login.xyz/verifique"]
     r = analyze("https://bit.ly/3xYzAbc", resolver=fake)
     assert len(r.chain) == 2
-    assert r.score >= 60, r.score  # destino golpe domina a nota
+    assert r.score >= 60, r.score
 
 
 def test_shortener_resolved_to_official():
     fake = lambda url: [url, "https://www.nubank.com.br"]
     r = analyze("https://bit.ly/3xYzAbc", resolver=fake)
-    assert r.score < 30, r.score  # só o sinal de encurtador
+    assert r.score < 30, r.score
 
 
 def test_unresolvable_shortener_extra_suspicious():
@@ -83,17 +83,13 @@ def test_unknown_age_no_penalty():
     assert r.score == 0, r.score
 
 
-# ---------------------------------------------------------------------------
-# Official domains must never be accused of brand impersonation
-# ---------------------------------------------------------------------------
-
 def test_all_official_domains_low_risk():
     """Every domain listed as official in BRANDS scores < 10 offline."""
     seen = set()
     for brand, domains in BRANDS.items():
         for d in domains:
             if d in seen or "." not in d:
-                continue  # skip bare labels
+                continue
             seen.add(d)
             r = analyze(f"https://{d}/")
             assert r.score < 10, (
@@ -116,12 +112,12 @@ def test_detran_state_sites_not_flagged():
     assert analyze("https://detran.rj.gov.br").score < 10
 
 
-# ---------------------------------------------------------------------------
-# Short/generic brand false-positive corpus
-# ---------------------------------------------------------------------------
+def test_detran_scam_flagged():
+    assert analyze("https://detran.com.br/consultar-multas").score >= 40
+    assert analyze("https://detran-multas.xyz").score >= 40
+
 
 def test_short_brand_false_positives():
-    """Domains that contain short brand substrings but are unrelated."""
     benign = [
         "https://bbc.com",
         "https://winter.com",
@@ -132,6 +128,10 @@ def test_short_brand_false_positives():
         "https://user.com",
         "https://originality.com",
         "https://government.com",
+        "https://receitas.com.br",
+        "https://amazonia.com.br",
+        "https://pineapple.com",
+        "https://caixadagua.com.br",
     ]
     for url in benign:
         r = analyze(url)
@@ -140,14 +140,20 @@ def test_short_brand_false_positives():
 
 def test_short_brand_real_scams_still_caught():
     assert analyze("https://inter-login.xyz").score >= 40
+    assert analyze("https://login-inter.xyz").score >= 40
     assert analyze("https://bb-seguro.com").score >= 40
+    assert analyze("https://seguro-bb.com").score >= 40
     assert analyze("https://c6-login.xyz").score >= 40
     assert analyze("https://picpay-seguro.xyz/login").score >= 40
+    assert analyze("https://99app-seguro.xyz").score >= 40
 
 
-# ---------------------------------------------------------------------------
-# --json / to_dict
-# ---------------------------------------------------------------------------
+def test_official_variants_not_flagged():
+    assert analyze("https://uber.com.br").score < 10
+    assert analyze("https://picpay.com.br").score < 10
+    assert analyze("https://shopee.com").score < 10
+    assert analyze("https://mercadopago.com.ar").score < 10
+
 
 def test_to_dict_shape():
     r = analyze("http://nubank-seguro-login.xyz/verifique")
@@ -162,7 +168,6 @@ def test_to_dict_shape():
 
 
 def test_json_cli():
-    """Smoke: main with --json returns valid JSON."""
     from phish_or_not import main
     import io
     from contextlib import redirect_stdout

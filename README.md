@@ -4,7 +4,7 @@
 
 *Cole um link suspeito e receba um veredito em português simples: parece golpe ou não — e por quê.* ([versão em português abaixo](#-em-português))
 
-![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![Languages](https://img.shields.io/badge/languages-EN%20%7C%20PT--BR-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -16,7 +16,7 @@ Phishing links are the #1 digital scam in Brazil and everywhere else — fake ba
 
 ## Quick start
 
-No installation, no dependencies. Just Python 3.9+:
+No installation, no dependencies. Just Python 3.10+:
 
 ```bash
 git clone https://github.com/0x52r/phish-or-not.git
@@ -86,7 +86,7 @@ Golpe de link é o crime digital mais comum no Brasil: página falsa de banco, r
 
 ### Como usar
 
-Sem instalação e sem dependências, só Python 3.9+:
+Sem instalação e sem dependências, só Python 3.10+:
 
 ```bash
 git clone https://github.com/0x52r/phish-or-not.git
