@@ -1,0 +1,36 @@
+# Contributing to phish-or-not
+
+Thanks for considering a contribution. This tool aims to stay **simple, dependency-free and bilingual (EN / PT-BR)**.
+
+## Ways to help
+
+- Report false positives / false negatives with a real (or realistic) example URL
+- Suggest new brands commonly impersonated in Brazil or elsewhere
+- Improve explanations so they stay clear for non-technical users
+- Add tests for edge cases
+- Translations / wording improvements (keep both languages in sync)
+
+## Development
+
+```bash
+git clone https://github.com/0x52r/phish-or-not.git
+cd phish-or-not
+python3 tests/test_phish_or_not.py
+```
+
+No external dependencies. Python 3.10+.
+
+## Pull requests
+
+1. Keep the CLI zero-dependency.
+2. Every new signal should have a clear explanation in **both** English and Portuguese.
+3. Add or update a test when you change scoring logic.
+4. Prefer small, focused PRs.
+
+## Code style
+
+- Type hints where practical
+- Comments in both EN and PT when they explain non-obvious decisions
+- Keep the single-file design for now (v0.x). Larger refactors can wait for v1.
+
+Questions? Open an issue.

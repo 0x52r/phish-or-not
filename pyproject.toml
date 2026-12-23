@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phish-or-not"
+version = "0.3.1"
+description = "Paste a suspicious link, get a plain-English (and PT-BR) verdict: scam or not — and why."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "0x52r" }
+]
+keywords = ["phishing", "security", "osint", "anti-phishing", "cybersecurity"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/0x52r/phish-or-not"
+Repository = "https://github.com/0x52r/phish-or-not"
+Issues = "https://github.com/0x52r/phish-or-not/issues"
+
+[project.scripts]
+phish-or-not = "phish_or_not:main"
+
+[tool.setuptools]
+py-modules = ["phish_or_not"]

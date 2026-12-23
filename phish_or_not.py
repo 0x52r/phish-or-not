@@ -9,14 +9,14 @@ Analyzes classic phishing signals in a URL and explains, in Portuguese
 and English, why the link does (or doesn't) look like a scam.
 
 Usage / Uso:
-    python3 phish_or_not.py <url> [--lang en|pt|both] [--resolve] [--no-resolve]
+    python3 phish_or_not.py <url> [--lang en|pt|both] [--json] [--resolve] [--no-resolve]
 
 Shortened links are resolved automatically (redirect chain followed safely,
 without downloading page content) so the real destination gets scored too.
 Links encurtados são resolvidos automaticamente (cadeia de redirecionamentos
 seguida com segurança, sem baixar o conteúdo da página).
 
-Sem dependências externas / No external dependencies (Python 3.9+).
+Sem dependências externas / No external dependencies (Python 3.10+).
 """
 
 from __future__ import annotations
@@ -40,16 +40,40 @@ from urllib.parse import unquote, urljoin, urlparse
 # Marcas muito imitadas em golpes no Brasil e no mundo.
 # Brands commonly impersonated in scams (Brazil + global).
 BRANDS: dict[str, list[str]] = {
+    # Brazil — banks & payments
     "nubank": ["nubank.com.br"],
     "itau": ["itau.com.br"],
     "bradesco": ["bradesco.com.br"],
     "santander": ["santander.com.br"],
     "caixa": ["caixa.gov.br"],
     "bancodobrasil": ["bb.com.br"],
+    "bb": ["bb.com.br"],
+    "inter": ["bancointer.com.br", "inter.co"],
+    "picpay": ["picpay.com", "picpay.com.br"],
+    "sicoob": ["sicoob.com.br"],
+    "sicredi": ["sicredi.com.br"],
+    "c6": ["c6bank.com.br"],
+    "c6bank": ["c6bank.com.br"],
+    "next": ["next.me"],
+    "original": ["original.com.br"],
+    "pagseguro": ["pagseguro.uol.com.br", "pagbank.com.br"],
+    "pagbank": ["pagbank.com.br", "pagseguro.uol.com.br"],
+    "mercadopago": ["mercadopago.com.br", "mercadopago.com", "mercadopago.com.ar"],
     "pix": ["bcb.gov.br"],
+    # Brazil — government & services
     "gov": ["gov.br"],
+    "receita": ["gov.br"],
     "correios": ["correios.com.br"],
-    "mercadolivre": ["mercadolivre.com.br"],
+    "detran": [],  # state sites under *.gov.br; scams use other TLDs
+    # Brazil — commerce & platforms
+    "mercadolivre": ["mercadolivre.com.br", "mercadolibre.com"],
+    "magalu": ["magazineluiza.com.br"],
+    "americanas": ["americanas.com.br"],
+    "shopee": ["shopee.com.br", "shopee.com"],
+    "ifood": ["ifood.com.br"],
+    "99app": ["99app.com"],
+    "uber": ["uber.com", "uber.com.br"],
+    # Global
     "amazon": ["amazon.com", "amazon.com.br"],
     "netflix": ["netflix.com"],
     "paypal": ["paypal.com"],
@@ -58,7 +82,21 @@ BRANDS: dict[str, list[str]] = {
     "apple": ["apple.com"],
     "instagram": ["instagram.com"],
     "whatsapp": ["whatsapp.com"],
+    "facebook": ["facebook.com", "fb.com"],
+    "linkedin": ["linkedin.com"],
 }
+
+# Brands too short/generic for naive substring matching on the full host.
+# For these we only match whole DNS labels or hyphen-separated tokens.
+SHORT_BRANDS = frozenset({
+    "bb", "c6", "next", "inter", "original", "gov", "pix", "uber", "detran",
+})
+
+# Common words that only count as brand when they are a whole label/token
+# (avoids receitas.com.br, amazonia.com.br, caixadagua.com.br, pineapple.com).
+TOKEN_BRANDS = frozenset({
+    "receita", "amazon", "caixa", "apple",
+})
 
 SHORTENERS = {
     "bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd",
@@ -112,6 +150,21 @@ class Report:
             return ("ATENÇÃO — alguns sinais estranhos", "CAUTION — a few odd signals")
         return ("NENHUM SINAL ÓBVIO — mas nunca baixe a guarda",
                 "NO OBVIOUS SIGNS — but never let your guard down")
+
+    def to_dict(self) -> dict:
+        """Machine-readable report (for --json)."""
+        level_pt, level_en = self.level
+        return {
+            "url": self.url,
+            "host": self.host,
+            "score": self.score,
+            "level": {"en": level_en, "pt": level_pt},
+            "redirect_chain": self.chain,
+            "findings": [
+                {"points": f.points, "en": f.en, "pt": f.pt}
+                for f in sorted(self.findings, key=lambda x: -x.points)
+            ],
+        }
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -187,7 +240,7 @@ def resolve_redirects(url: str, max_hops: int = 10, timeout: float = 8.0) -> lis
             break
         req = urllib.request.Request(
             current, method="HEAD",
-            headers={"User-Agent": "phish-or-not/0.3 (+https://github.com/0x52r/phish-or-not)"})
+            headers={"User-Agent": "phish-or-not/0.3.1 (+https://github.com/0x52r/phish-or-not)"})
         try:
             with opener.open(req, timeout=timeout) as resp:
                 location = resp.headers.get("Location")
@@ -207,7 +260,6 @@ def resolve_redirects(url: str, max_hops: int = 10, timeout: float = 8.0) -> lis
     return chain
 
 
-
 def fetch_domain_age_days(domain: str, timeout: float = 8.0) -> int | None:
     """
     Domain age in days via RDAP (the modern WHOIS), or None if unknown.
@@ -217,7 +269,7 @@ def fetch_domain_age_days(domain: str, timeout: float = 8.0) -> int | None:
     url = f"https://rdap.org/domain/{domain}"
     req = urllib.request.Request(url, headers={
         "Accept": "application/rdap+json",
-        "User-Agent": "phish-or-not/0.3 (+https://github.com/0x52r/phish-or-not)"})
+        "User-Agent": "phish-or-not/0.3.1 (+https://github.com/0x52r/phish-or-not)"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -316,26 +368,69 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
                    f"Pressure words in the link: {', '.join(found)}. Scams love urgency.")
 
     # 11. Imitação de marca / Brand impersonation
-    normalized = main_label.translate(LOOKALIKES).replace("-", "")
-    host_flat = host.replace("-", "").replace(".", "")
-    for brand, official in BRANDS.items():
-        if domain in official or host.endswith(tuple("." + d for d in official)):
-            continue  # domínio oficial de verdade / genuinely official
-        if brand in host_flat:
-            report.add(40,
-                       f"O endereço cita '{brand}', mas NÃO é o domínio oficial ({official[0]}).",
-                       f"The address mentions '{brand}' but is NOT the official domain ({official[0]}).")
-            break
-        if len(brand) >= 4 and normalized != main_label.replace("-", "") and normalized == brand:
-            report.add(40,
-                       f"O domínio '{main_label}' imita '{brand}' trocando letras por números parecidos (oficial: {official[0]}).",
-                       f"The domain '{main_label}' imitates '{brand}' by swapping letters for look-alike digits (official: {official[0]}).")
-            break
-        if len(brand) >= 4 and 0 < levenshtein(normalized, brand) <= 2:
-            report.add(40,
-                       f"O domínio '{main_label}' imita '{brand}' com letras trocadas (oficial: {official[0]}).",
-                       f"The domain '{main_label}' imitates '{brand}' with swapped letters (official: {official[0]}).")
-            break
+    # First: is this host genuinely official for *any* brand? If so, skip all brand signals.
+    all_official: set[str] = set()
+    for offs in BRANDS.values():
+        all_official.update(offs)
+    is_official = (
+        domain in all_official
+        or any(host == o or host.endswith("." + o) for o in all_official)
+        # Legitimate state DETRAN sites: detran.<uf>.gov.br
+        or (host.startswith("detran.") and host.endswith(".gov.br"))
+        or (host == "detran.gov.br")
+    )
+
+    if not is_official:
+        normalized = main_label.translate(LOOKALIKES).replace("-", "")
+        host_labels = {lbl.replace("-", "") for lbl in host.split(".")}
+        host_flat = host.replace("-", "").replace(".", "")
+        # Hyphen-separated tokens in every label (login-inter, seguro-bb, …)
+        hyphen_tokens: set[str] = set()
+        for lbl in host.split("."):
+            hyphen_tokens.update(t for t in lbl.split("-") if t)
+
+        for brand, official in BRANDS.items():
+            official_hint = official[0] if official else (
+                "detran.<uf>.gov.br" if brand == "detran" else brand
+            )
+
+            if brand in SHORT_BRANDS or brand in TOKEN_BRANDS:
+                # Whole label, exact main label, or hyphen token (prefix or suffix)
+                label_hit = (
+                    main_label.replace("-", "") == brand
+                    or brand in host_labels
+                    or brand in hyphen_tokens
+                )
+            else:
+                label_hit = brand in host_flat
+
+            if label_hit:
+                report.add(40,
+                           f"O endereço cita '{brand}', mas NÃO é o domínio oficial ({official_hint}).",
+                           f"The address mentions '{brand}' but is NOT the official domain ({official_hint}).")
+                break
+
+            # Look-alike digit substitution (e.g. paypa1 → paypal)
+            if len(brand) >= 5 and normalized == brand and normalized != main_label.replace("-", ""):
+                report.add(40,
+                           f"O domínio '{main_label}' imita '{brand}' trocando letras por números parecidos ({official_hint}).",
+                           f"The domain '{main_label}' imitates '{brand}' by swapping letters for look-alike digits ({official_hint}).")
+                break
+
+            # Edit distance: skip short/token brands entirely
+            if brand in SHORT_BRANDS or brand in TOKEN_BRANDS:
+                max_dist = 0
+            elif len(brand) >= 6:
+                max_dist = 2
+            elif len(brand) >= 5:
+                max_dist = 1
+            else:
+                max_dist = 0
+            if max_dist and 0 < levenshtein(normalized, brand) <= max_dist:
+                report.add(40,
+                           f"O domínio '{main_label}' imita '{brand}' com letras trocadas ({official_hint}).",
+                           f"The domain '{main_label}' imitates '{brand}' with swapped letters ({official_hint}).")
+                break
 
     # 12. Idade do domínio / Domain age (v0.3) — golpe usa domínio recém-criado.
     #     Skipped for shorteners: the destination's age is what matters.
@@ -441,6 +536,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("url", help="O link suspeito / The suspicious link")
     parser.add_argument("--lang", choices=["pt", "en", "both"], default="en",
                         help="Output language / Idioma da saída (default/padrão: en)")
+    parser.add_argument("--json", action="store_true",
+                        help="Machine-readable JSON output / Saída JSON")
     parser.add_argument("--resolve", action="store_true",
                         help="Follow redirects for any link / Seguir redirecionamentos de qualquer link")
     parser.add_argument("--no-age", action="store_true",
@@ -451,8 +548,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Never follow redirects (offline) / Nunca seguir redirecionamentos")
     args = parser.parse_args(argv)
     resolve = False if (args.no_resolve or args.offline) else (True if args.resolve else None)
-    print(render(analyze(args.url, resolve=resolve,
-                         check_age=not (args.no_age or args.offline)), args.lang))
+    report = analyze(args.url, resolve=resolve,
+                     check_age=not (args.no_age or args.offline))
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(render(report, args.lang))
     return 0
 
 
