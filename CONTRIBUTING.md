@@ -18,7 +18,7 @@ cd phish-or-not
 python3 tests/test_phish_or_not.py
 ```
 
-No external dependencies. Python 3.9+.
+No external dependencies. Python 3.10+.
 
 ## Pull requests
 

@@ -112,6 +112,11 @@ def test_detran_state_sites_not_flagged():
     assert analyze("https://detran.rj.gov.br").score < 10
 
 
+def test_receita_scam_flagged():
+    assert analyze("https://receita-federal.xyz/restituicao").score >= 40
+    assert analyze("https://receita.evil.com").score >= 40
+
+
 def test_detran_scam_flagged():
     assert analyze("https://detran.com.br/consultar-multas").score >= 40
     assert analyze("https://detran-multas.xyz").score >= 40
