@@ -62,6 +62,7 @@ BRANDS: dict[str, list[str]] = {
     "pix": ["bcb.gov.br"],
     # Brazil — government & services
     "gov": ["gov.br"],
+    "receita": ["gov.br"],
     "correios": ["correios.com.br"],
     "detran": [],  # state sites under *.gov.br; scams use other TLDs
     # Brazil — commerce & platforms
