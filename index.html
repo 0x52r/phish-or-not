@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phish-or-not — is this link a scam?</title>
+<meta name="description" content="Paste a suspicious link. Get a plain-language verdict on whether it looks like a scam — and why. EN / PT-BR.">
+<meta property="og:title" content="phish-or-not 🎣">
+<meta property="og:description" content="Paste a suspicious link, get a verdict in seconds. Cole um link suspeito, receba o veredito em segundos.">
+<meta name="theme-color" content="#0a0a0f">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎣</text></svg>">
+<style>
+  :root{
+    --bg:#0a0a0f; --panel:#12121a; --border:#262633; --text:#e8e8ef;
+    --muted:#9a9ab0; --accent:#8b7cf6; --ok:#3fb97c; --warn:#e0b341;
+    --suspect:#e07b39; --danger:#e04a4a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    display:flex;flex-direction:column;align-items:center;padding:2rem 1rem 3rem}
+  main{width:100%;max-width:640px}
+  header{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem}
+  h1{font-size:2rem;margin:0;letter-spacing:-.02em}
+  h1 .hex{color:var(--accent)}
+  .tagline{color:var(--muted);margin:.35rem 0 1.6rem}
+  .lang{display:flex;gap:.35rem}
+  .lang button{background:var(--panel);color:var(--muted);border:1px solid var(--border);
+    border-radius:999px;padding:.3rem .8rem;cursor:pointer;font:inherit;font-size:.85rem}
+  .lang button[aria-pressed="true"]{color:var(--text);border-color:var(--accent)}
+  form{display:flex;gap:.5rem}
+  input[type="text"]{flex:1;min-width:0;background:var(--panel);color:var(--text);
+    border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;font:inherit}
+  input[type="text"]:focus{outline:2px solid var(--accent);outline-offset:1px}
+  button.go{background:var(--accent);color:#0a0a0f;border:0;border-radius:12px;
+    padding:.85rem 1.3rem;font:inherit;font-weight:700;cursor:pointer}
+  button.go:disabled{opacity:.55;cursor:wait}
+  .examples{margin:.8rem 0 0;color:var(--muted);font-size:.9rem}
+  .examples button{background:none;border:0;color:var(--accent);cursor:pointer;
+    font:inherit;font-size:.9rem;padding:0 .15rem;text-decoration:underline}
+  .privacy{color:var(--muted);font-size:.85rem;margin-top:.6rem}
+  #result{margin-top:1.6rem;background:var(--panel);border:1px solid var(--border);
+    border-radius:16px;padding:1.3rem;display:none}
+  .score-row{display:flex;align-items:baseline;gap:.7rem;flex-wrap:wrap}
+  .score{font-size:2.6rem;font-weight:800;line-height:1}
+  .score small{font-size:1rem;color:var(--muted);font-weight:400}
+  .level{font-weight:700}
+  .bar{height:10px;background:#1d1d29;border-radius:999px;margin:.9rem 0;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:999px;transition:width .5s ease}
+  .host{color:var(--muted);word-break:break-all}
+  .host b{color:var(--text)}
+  ul.findings{margin:1rem 0 0;padding:0;list-style:none}
+  ul.findings li{padding:.55rem 0;border-top:1px solid var(--border);display:flex;gap:.7rem}
+  .pts{flex:0 0 3.2rem;text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}
+  .chain{margin-top:1rem;color:var(--muted);font-size:.92rem;word-break:break-all}
+  .chain ol{margin:.4rem 0 0;padding-left:1.4rem}
+  .actions{margin-top:1.2rem;display:flex;gap:.6rem;flex-wrap:wrap}
+  .actions button{background:none;color:var(--text);border:1px solid var(--border);
+    border-radius:999px;padding:.5rem 1rem;cursor:pointer;font:inherit;font-size:.92rem}
+  .actions button:hover{border-color:var(--accent)}
+  .tip{margin-top:1.1rem;color:var(--muted)}
+  .error{color:var(--danger);margin-top:1rem;display:none}
+  footer{margin-top:2.6rem;color:var(--muted);font-size:.88rem;text-align:center}
+  footer a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>phish<span class="hex">-or-</span>not 🎣</h1>
+      <p class="tagline" id="tagline"></p>
+    </div>
+    <div class="lang" role="group" aria-label="Language / Idioma">
+      <button id="lang-en" aria-pressed="true">EN</button>
+      <button id="lang-pt" aria-pressed="false">PT-BR</button>
+    </div>
+  </header>
+
+  <form id="form">
+    <input type="text" id="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="URL">
+    <button class="go" id="go" type="submit"></button>
+  </form>
+  <p class="examples"><span id="try-label"></span>
+    <button type="button" data-example="http://nubank-seguro-login.xyz/verifique-sua-senha">nubank-seguro-login.xyz</button>·
+    <button type="button" data-example="https://paypa1.com/login">paypa1.com</button>·
+    <button type="button" data-example="https://nubank.com.br">nubank.com.br</button>
+  </p>
+  <p class="privacy" id="privacy"></p>
+  <p class="error" id="error" role="alert"></p>
+
+  <section id="result" aria-live="polite">
+    <div class="score-row">
+      <span class="score"><span id="score"></span><small>/100</small></span>
+      <span class="level" id="level"></span>
+    </div>
+    <div class="bar"><i id="bar"></i></div>
+    <p class="host"><span id="host-label"></span> <b id="host"></b></p>
+    <ul class="findings" id="findings"></ul>
+    <div class="chain" id="chain" hidden>
+      <span id="chain-label"></span>
+      <ol id="chain-list"></ol>
+    </div>
+    <p class="tip" id="tip"></p>
+    <div class="actions">
+      <button id="share" type="button"></button>
+      <button id="copy" type="button"></button>
+    </div>
+  </section>
+
+  <footer>
+    <p id="disclaimer"></p>
+    <p><a href="https://github.com/0x52r/phish-or-not">github.com/0x52r/phish-or-not</a>
+       · <a href="https://0x52r.is-a.dev">0x52r.is-a.dev</a></p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+const I18N = {
+  en: {
+    tagline: "Paste a suspicious link. Get a plain-English verdict — and why.",
+    placeholder: "Paste the suspicious link here…",
+    go: "Check", checking: "Checking…", tryLabel: "Try:",
+    privacy: "The link is sent to the server only to be analyzed — it is not stored. Shortened links are resolved (HEAD requests only, no page content downloaded).",
+    hostLabel: "🌐 Real domain:", chainLabel: "🔀 Redirect chain:",
+    noFindings: "No classic scam signals found in this link.",
+    tip: "💡 When in doubt: don't click. Open the official app or site by typing the address yourself.",
+    share: "Share verdict", copy: "Copy verdict", copied: "Copied ✓",
+    error: "Couldn't analyze that link. Check it and try again.",
+    rateLimited: "Too many checks in a row — wait a few minutes and try again.",
+    disclaimer: "Educational heuristic tool, not a guarantee. A low score doesn't prove a link is safe.",
+    shareText: (score, level, host) =>
+      `🎣 phish-or-not: ${score}/100 — ${level}\n🌐 ${host}\nCheck a link yourself:`
+  },
+  pt: {
+    tagline: "Cole um link suspeito e receba um veredito em português simples — e o porquê.",
+    placeholder: "Cole o link suspeito aqui…",
+    go: "Verificar", checking: "Verificando…", tryLabel: "Teste:",
+    privacy: "O link é enviado ao servidor só para ser analisado — não fica armazenado. Links encurtados são resolvidos (só requisições HEAD, sem baixar o conteúdo da página).",
+    hostLabel: "🌐 Domínio real:", chainLabel: "🔀 Cadeia de redirecionamentos:",
+    noFindings: "Nenhum sinal clássico de golpe encontrado neste link.",
+    tip: "💡 Na dúvida: não clique. Abra o app ou site oficial digitando o endereço você mesmo.",
+    share: "Compartilhar veredito", copy: "Copiar veredito", copied: "Copiado ✓",
+    error: "Não consegui analisar esse link. Confira e tente de novo.",
+    rateLimited: "Muitas verificações seguidas — espere alguns minutos e tente de novo.",
+    disclaimer: "Ferramenta educacional baseada em heurísticas — não é garantia. Nota baixa não prova que o link é seguro.",
+    shareText: (score, level, host) =>
+      `🎣 phish-or-not: ${score}/100 — ${level}\n🌐 ${host}\nVerifique um link você mesmo:`
+  }
+};
+
+let lang = (navigator.language || "en").toLowerCase().startsWith("pt") ? "pt" : "en";
+let lastReport = null, lastUrl = "";
+
+const $ = id => document.getElementById(id);
+
+function applyLang() {
+  const t = I18N[lang];
+  document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
+  $("tagline").textContent = t.tagline;
+  $("url").placeholder = t.placeholder;
+  $("go").textContent = t.go;
+  $("try-label").textContent = t.tryLabel;
+  $("privacy").textContent = t.privacy;
+  $("host-label").textContent = t.hostLabel;
+  $("chain-label").textContent = t.chainLabel;
+  $("tip").textContent = t.tip;
+  $("share").textContent = t.share;
+  $("copy").textContent = t.copy;
+  $("disclaimer").textContent = t.disclaimer;
+  $("lang-en").setAttribute("aria-pressed", String(lang === "en"));
+  $("lang-pt").setAttribute("aria-pressed", String(lang === "pt"));
+  if (lastReport) render(lastReport);
+}
+
+function scoreColor(score) {
+  if (score >= 60) return "var(--danger)";
+  if (score >= 30) return "var(--suspect)";
+  if (score >= 10) return "var(--warn)";
+  return "var(--ok)";
+}
+
+function render(report) {
+  const t = I18N[lang];
+  $("result").style.display = "block";
+  $("score").textContent = report.score;
+  $("score").style.color = scoreColor(report.score);
+  $("level").textContent = report.level[lang];
+  const bar = $("bar");
+  bar.style.width = Math.max(report.score, 2) + "%";
+  bar.style.background = scoreColor(report.score);
+  $("host").textContent = report.host || "—";
+
+  const list = $("findings");
+  list.textContent = "";
+  if (!report.findings.length) {
+    const li = document.createElement("li");
+    li.textContent = "• " + t.noFindings;
+    list.appendChild(li);
+  }
+  for (const f of report.findings) {
+    const li = document.createElement("li");
+    const pts = document.createElement("span");
+    pts.className = "pts";
+    pts.textContent = f.points > 0 ? "+" + f.points : "·";
+    const text = document.createElement("span");
+    text.textContent = f[lang];
+    li.append(pts, text);
+    list.appendChild(li);
+  }
+
+  const chain = report.redirect_chain || [];
+  $("chain").hidden = chain.length <= 1;
+  const chainList = $("chain-list");
+  chainList.textContent = "";
+  for (const hop of chain) {
+    const li = document.createElement("li");
+    li.textContent = hop;               // text only — never a clickable scam link
+    chainList.appendChild(li);
+  }
+}
+
+async function analyze(url) {
+  const t = I18N[lang];
+  $("error").style.display = "none";
+  $("go").disabled = true;
+  $("go").textContent = t.checking;
+  try {
+    const resp = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || "error");
+    lastReport = data;
+    lastUrl = url;
+    render(data);
+    // Shareable verdict: the analyzed URL rides in the fragment (#…),
+    // which browsers never send to the server — it stays out of logs.
+    history.replaceState(null, "", "#u=" + btoa(unescape(encodeURIComponent(url)))
+      .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+  } catch (err) {
+    const box = $("error");
+    box.textContent = err.message === "rate_limited" ? t.rateLimited : t.error;
+    box.style.display = "block";
+  } finally {
+    $("go").disabled = false;
+    $("go").textContent = I18N[lang].go;
+  }
+}
+
+function verdictText() {
+  const t = I18N[lang];
+  return t.shareText(lastReport.score, lastReport.level[lang], lastReport.host)
+    + "\n" + location.href;
+}
+
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const url = $("url").value.trim();
+  if (url) analyze(url);
+});
+document.querySelectorAll("[data-example]").forEach(btn =>
+  btn.addEventListener("click", () => {
+    $("url").value = btn.dataset.example;
+    analyze(btn.dataset.example);
+  }));
+$("lang-en").addEventListener("click", () => { lang = "en"; applyLang(); });
+$("lang-pt").addEventListener("click", () => { lang = "pt"; applyLang(); });
+$("share").addEventListener("click", async () => {
+  if (!lastReport) return;
+  if (navigator.share) {
+    try { await navigator.share({ text: verdictText() }); } catch { /* user cancelled */ }
+  } else {
+    await navigator.clipboard.writeText(verdictText());
+    $("share").textContent = I18N[lang].copied;
+    setTimeout(applyLang, 1600);
+  }
+});
+$("copy").addEventListener("click", async () => {
+  if (!lastReport) return;
+  await navigator.clipboard.writeText(verdictText());
+  $("copy").textContent = I18N[lang].copied;
+  setTimeout(applyLang, 1600);
+});
+
+applyLang();
+
+// Arrived from a shared verdict link? Pre-fill and analyze it.
+if (location.hash.startsWith("#u=")) {
+  try {
+    const b64 = location.hash.slice(3).replace(/-/g, "+").replace(/_/g, "/");
+    const url = decodeURIComponent(escape(atob(b64)));
+    $("url").value = url;
+    analyze(url);
+  } catch { /* malformed fragment — just show the empty form */ }
+}
+</script>
+</body>
+</html>

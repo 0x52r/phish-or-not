@@ -75,3 +75,6 @@ Thumbs.db
 
 # Project
 *.log
+
+# Vercel
+.vercel

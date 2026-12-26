@@ -42,6 +42,14 @@ Output:
 
 Portuguese output: `--lang pt` · Both languages: `--lang both` · JSON output: `--json` · Follow redirects on any link: `--resolve` · Offline mode: `--offline`
 
+## Web version (v0.4, in progress)
+
+Paste a link, get a shareable verdict page — no install. The page (`index.html`) is static and tracker-free; analysis runs in a Python serverless function (`api/analyze.py`) that reuses the exact same heuristics as the CLI, so both always agree.
+
+Privacy by design: the submitted link is analyzed, never stored or logged; shareable verdict links carry the analyzed URL in the `#fragment`, which browsers never send to the server. Redirect resolution only runs for known shorteners, with HEAD requests to public IPs only (SSRF hygiene), and URLs with embedded credentials are analyzed offline.
+
+Deploy on Vercel: import this repository — `vercel.json` already wires the function and security headers. Every push then deploys automatically, with a preview URL per branch/PR.
+
 ## What it checks
 
 - 🔒 Missing HTTPS
@@ -95,6 +103,14 @@ python3 phish_or_not.py "http://nubank-seguro-login.xyz/verifique-sua-senha" --l
 ```
 
 Saída JSON: `--json` · Seguir redirecionamentos: `--resolve` · Modo offline: `--offline`
+
+### Versão web (v0.4, em andamento)
+
+Cole um link e receba uma página de veredito compartilhável — sem instalar nada. A página (`index.html`) é estática e sem rastreadores; a análise roda numa função serverless em Python (`api/analyze.py`) que reaproveita exatamente as mesmas heurísticas da CLI, então os dois sempre concordam.
+
+Privacidade por desenho: o link enviado é analisado, nunca armazenado nem registrado em log; o link de veredito compartilhável carrega a URL analisada no `#fragmento`, que o navegador nunca envia ao servidor. A resolução de redirecionamentos só roda para encurtadores conhecidos, com requisições HEAD apenas para IPs públicos (higiene anti-SSRF), e URLs com credenciais embutidas são analisadas offline.
+
+Deploy na Vercel: importe este repositório — o `vercel.json` já configura a função e os cabeçalhos de segurança. Cada push publica automaticamente, com URL de preview por branch/PR.
 
 ### O que ele verifica
 
