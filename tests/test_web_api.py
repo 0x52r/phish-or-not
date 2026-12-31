@@ -178,6 +178,28 @@ def test_index_never_shares_or_auto_submits_url():
     assert "RDAP" in html                       # privacy notice matches behavior
 
 
+
+def test_load_harness_metrics_have_no_urls():
+    # PHISH-010: local harness, stubbed providers, metrics carry no URLs.
+    import importlib.util
+    import json as _json
+    spec = importlib.util.spec_from_file_location(
+        "load_api", os.path.join(os.path.dirname(__file__), "..", "benchmark", "load_api.py"))
+    load_api = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(load_api)
+    report = load_api.run(requests=20, concurrency=4)
+    blob = _json.dumps(report)
+    assert "http" not in blob and "nubank" not in blob and "bit.ly" not in blob
+    assert report["passed"], report["checks"]
+    names = {s["scenario"] for s in report["scenarios"]}
+    assert {"normal_fast_providers", "burst", "delayed_providers_200ms",
+            "partial_failure_age_down",
+            "partial_failure_resolver_down"} <= names
+    for s in report["scenarios"]:
+        assert s["completion_rate"] == 1.0
+        assert s["server_errors_5xx"] == 0 and s["timeouts"] == 0
+
+
 if __name__ == "__main__":
     failures = 0
     tests = [(name, fn) for name, fn in sorted(globals().items())
