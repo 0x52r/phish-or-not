@@ -22,16 +22,19 @@ Sem dependências externas / No external dependencies (Python 3.10+).
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import ipaddress
 import re
 import socket
+import ssl
+import time
 from datetime import datetime, timezone
 import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 # ---------------------------------------------------------------------------
 # Dados de referência / Reference data
@@ -135,6 +138,9 @@ class Report:
     score: int = 0
     findings: list[Finding] = field(default_factory=list)
     chain: list[str] = field(default_factory=list)  # redirect chain / cadeia
+    # True only when the final destination was actually visited and verified;
+    # False when resolution stopped early; None when it never ran.
+    redirect_complete: bool | None = None
 
     def add(self, points: int, pt: str, en: str) -> None:
         self.score += points
@@ -160,6 +166,7 @@ class Report:
             "score": self.score,
             "level": {"en": level_en, "pt": level_pt},
             "redirect_chain": self.chain,
+            "redirect_complete": self.redirect_complete,
             "findings": [
                 {"points": f.points, "en": f.en, "pt": f.pt}
                 for f in sorted(self.findings, key=lambda x: -x.points)
@@ -192,72 +199,234 @@ def registrable_domain(host: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Redirect resolution / Resolução de redirecionamentos (v0.2)
+# Redirect resolution / Resolução de redirecionamentos (v0.2, hardened v0.4.x)
 # ---------------------------------------------------------------------------
+#
+# Public-only outbound policy: every hop is resolved once, *all* returned
+# addresses must be globally routable, and the TCP connection is pinned to
+# one of those validated addresses — the hostname is never re-resolved at
+# connect time, so a DNS answer that changes between check and connection
+# cannot redirect the request elsewhere. TLS still verifies the certificate
+# against the original hostname (SNI + hostname check). Only the default
+# port for the scheme is allowed, credential-bearing URLs are never
+# requested, and page content is never downloaded (HEAD only).
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow redirects automatically — we walk the chain ourselves."""
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_USER_AGENT = "phish-or-not/0.3.1 (+https://github.com/0x52r/phish-or-not)"
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+
+@dataclass
+class RedirectResolution:
+    """Outcome of walking a redirect chain.
+
+    ``chain`` holds only URLs that were actually visited, in order.
+    ``complete`` is True only when the final destination answered and is
+    the last entry; a blocked, looping, over-budget or failed chain is
+    incomplete and its last visited hop must not be reported as the
+    verified destination.
+    """
+
+    chain: list[str] = field(default_factory=list)
+    complete: bool = False
+    blocked: bool = False
+    reason: str = ""
+    final_status: int | None = None
+
+
+def _is_public_ip(value: str) -> bool:
+    """True only for a globally routable unicast address."""
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(ip.is_global and not ip.is_multicast
+                and not ip.is_unspecified and not ip.is_reserved)
+
+
+def _validated_addresses(host: str, port: int, getaddrinfo=socket.getaddrinfo) -> list[str] | None:
+    """Resolve ``host`` once; return its addresses iff every one is public.
+
+    A mixed answer (any non-public address) blocks the whole hop: picking
+    the public subset would let a hostile DNS answer choose which clients
+    reach the private target. Returns None when resolution fails, is
+    empty, or contains a non-public address.
+    """
+    try:
+        infos = getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
         return None
+    addresses: list[str] = []
+    for info in infos:
+        raw = str(info[4][0])
+        if not _is_public_ip(raw):
+            return None
+        ip = ipaddress.ip_address(raw)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            raw = str(ip.ipv4_mapped)
+        if raw not in addresses:
+            addresses.append(raw)
+    return addresses or None
 
 
 def _host_is_public(host: str) -> bool:
-    """Block loopback/private/reserved targets (SSRF hygiene)."""
+    """Back-compat helper: True iff every address for ``host`` is public."""
+    return _validated_addresses(host, 443) is not None
+
+
+def _connect_validated(address: str, port: int, timeout: float,
+                       server_hostname: str | None):
+    """Connect to a pre-validated address, pinning TLS to the hostname."""
+    sock = socket.create_connection((address, port), timeout=timeout)
+    if server_hostname is None:
+        return sock
     try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        return False
-    for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            return False
-        blocked = [ipaddress.ip_network(n) for n in (
-            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
-            "169.254.0.0/16", "0.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10")]
-        if ip.is_multicast or ip.is_unspecified or any(ip in net for net in blocked if ip.version == net.version):
-            return False
-    return bool(infos)
+        context = ssl.create_default_context()
+        return context.wrap_socket(sock, server_hostname=server_hostname)
+    except Exception:
+        sock.close()
+        raise
 
 
-def resolve_redirects(url: str, max_hops: int = 10, timeout: float = 8.0) -> list[str]:
+def _hop_target(parsed) -> str:
+    path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=~._-")
+    if parsed.query:
+        path += "?" + quote(parsed.query, safe="/?%:@!$&'()*+,;=~._-")
+    return path
+
+
+def _head_once(url: str, timeout: float, getaddrinfo, connect, deadline=None, clock=time.monotonic):
+    """One HEAD request under the public-only policy.
+
+    Returns ``(status, location, reason)``; on a policy block or network
+    failure status is None and reason says why, without ever connecting
+    to a non-public address.
     """
-    Follow the redirect chain with HEAD requests (no page content downloaded).
-    Returns the chain of URLs visited, starting with the original.
-    Segue a cadeia com requisições HEAD (sem baixar conteúdo da página).
+    if len(url) > 4096 or any(ord(c) < 0x20 or c.isspace() for c in url):
+        return None, None, "invalid_url"
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in _DEFAULT_PORTS or not parsed.hostname:
+        return None, None, "invalid_url"
+    if parsed.username or parsed.password:
+        return None, None, "credentials"
+    try:
+        port = parsed.port
+    except ValueError:
+        return None, None, "invalid_url"
+    if port is not None and port != _DEFAULT_PORTS[scheme]:
+        return None, None, "unsupported_port"
+    port = _DEFAULT_PORTS[scheme]
+
+    host = parsed.hostname.rstrip(".")
+    if "%" in host:
+        return None, None, "invalid_url"
+    try:
+        # IP literals pass through unchanged; names become IDNA/punycode.
+        ipaddress.ip_address(host)
+        dns_host = host
+    except ValueError:
+        if "." not in host:
+            # Single-label names can resolve through search domains or the
+            # hosts file to intranet targets; public destinations are FQDNs.
+            return None, None, "blocked_destination"
+        try:
+            dns_host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            return None, None, "invalid_url"
+
+    addresses = _validated_addresses(dns_host, port, getaddrinfo)
+    if addresses is None:
+        return None, None, "blocked_destination"
+
+    server_hostname = dns_host if scheme == "https" else None
+    host_header = f"[{dns_host}]" if ":" in dns_host else dns_host
+    last_error: Exception | None = None
+    for address in addresses[:4]:  # bounded attempts, all already validated
+        attempt_timeout = timeout
+        if deadline is not None:
+            attempt_timeout = min(timeout, deadline - clock())
+            if attempt_timeout <= 0:
+                return None, None, "timeout"
+        try:
+            sock = connect(address, port, attempt_timeout, server_hostname)
+        except (OSError, ssl.SSLError) as exc:
+            last_error = exc
+            continue
+        conn = http.client.HTTPConnection(host_header, port, timeout=attempt_timeout)
+        conn.sock = sock
+        try:
+            if deadline is not None:
+                sock.settimeout(max(0.1, deadline - clock()))
+            conn.putrequest("HEAD", _hop_target(parsed),
+                            skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", host_header)
+            conn.putheader("User-Agent", _USER_AGENT)
+            conn.putheader("Accept", "*/*")
+            conn.putheader("Connection", "close")
+            conn.endheaders()
+            response = conn.getresponse()
+            return response.status, response.getheader("Location"), ""
+        except (OSError, http.client.HTTPException) as exc:
+            last_error = exc
+        finally:
+            conn.close()
+    return None, None, "network_error" if last_error else "blocked_destination"
+
+
+def resolve_redirects_detailed(url: str, max_hops: int = 10, timeout: float = 8.0,
+                               total_timeout: float = 20.0,
+                               _getaddrinfo=socket.getaddrinfo,
+                               _connect=_connect_validated,
+                               _clock=time.monotonic) -> RedirectResolution:
+    """
+    Walk the redirect chain with HEAD requests (no page content downloaded),
+    connecting only to validated public addresses, within a total time and
+    hop budget. See RedirectResolution for the result contract.
+
+    Segue a cadeia com requisições HEAD (sem baixar conteúdo da página),
+    conectando apenas a endereços públicos validados.
     """
     if "://" not in url:
         url = "https://" + url
-    chain = [url]
-    opener = urllib.request.build_opener(_NoRedirect)
+    result = RedirectResolution()
+    deadline = _clock() + total_timeout
     current = url
-    for _ in range(max_hops):
-        parsed = urlparse(current)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            break
-        if not _host_is_public(parsed.hostname):
-            break
-        req = urllib.request.Request(
-            current, method="HEAD",
-            headers={"User-Agent": "phish-or-not/0.3.1 (+https://github.com/0x52r/phish-or-not)"})
-        try:
-            with opener.open(req, timeout=timeout) as resp:
-                location = resp.headers.get("Location")
-                status = resp.status
-        except urllib.error.HTTPError as e:
-            location = e.headers.get("Location") if e.headers else None
-            status = e.code
-        except (urllib.error.URLError, TimeoutError, OSError):
-            break
-        if status in (301, 302, 303, 307, 308) and location:
-            current = urljoin(current, location)
-            if current in chain:  # redirect loop
-                break
-            chain.append(current)
-        else:
-            break
-    return chain
+    for hop in range(max_hops + 1):
+        remaining = deadline - _clock()
+        if remaining <= 0:
+            result.reason = "timeout"
+            return result
+        status, location, reason = _head_once(
+            current, min(timeout, remaining), _getaddrinfo, _connect,
+            deadline=deadline, clock=_clock)
+        if status is None:
+            result.reason = reason
+            result.blocked = reason in {
+                "blocked_destination", "credentials", "unsupported_port"}
+            return result
+        result.chain.append(current)
+        result.final_status = status
+        if status not in _REDIRECT_STATUSES or not location:
+            result.complete = True
+            return result
+        if hop >= max_hops:
+            result.reason = "too_many_redirects"
+            return result
+        nxt = urljoin(current, location)
+        if nxt in result.chain:
+            result.reason = "redirect_loop"
+            return result
+        current = nxt
+    result.reason = "too_many_redirects"
+    return result
+
+
+def resolve_redirects(url: str, max_hops: int = 10, timeout: float = 8.0) -> list[str]:
+    """Visited redirect chain only; a blocked target is never included."""
+    return resolve_redirects_detailed(url, max_hops=max_hops, timeout=timeout).chain
 
 
 def fetch_domain_age_days(domain: str, timeout: float = 8.0) -> int | None:
@@ -458,9 +627,16 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
     #     Resolve shorteners/redirects and score the real destination (v0.2).
     should_resolve = (host in SHORTENERS) if resolve is None else resolve
     if should_resolve:
-        chain = (resolver or resolve_redirects)(report.url)
+        resolution = (resolver or resolve_redirects_detailed)(report.url)
+        if isinstance(resolution, RedirectResolution):
+            chain = resolution.chain
+            complete = resolution.complete
+        else:  # injected resolver returning a plain visited chain
+            chain = list(resolution)
+            complete = len(chain) > 1
         report.chain = chain
-        if len(chain) > 1:
+        report.redirect_complete = complete
+        if complete and len(chain) > 1:
             final = analyze(chain[-1], resolve=False, check_age=check_age, age_provider=age_provider)
             hops = len(chain) - 1
             report.add(0,
@@ -475,10 +651,17 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
                 if f.en not in seen:
                     report.add(f.points, f"[destino] {f.pt}", f"[destination] {f.en}")
             report.host = final.host or report.host
-        elif host in SHORTENERS:
+        elif host in SHORTENERS and len(chain) <= 1:
             report.add(10,
                        "Não foi possível revelar o destino do link encurtado — desconfie ainda mais.",
                        "Could not reveal where the shortened link leads — be extra suspicious.")
+        elif not complete:
+            # Stopped early (blocked, looping, over budget or network error):
+            # the last visited hop is not the verified destination, so its
+            # findings are not merged and the host stays the original one.
+            report.add(10,
+                       "A cadeia de redirecionamentos não pôde ser verificada até o fim — destino final não confirmado.",
+                       "The redirect chain could not be verified to the end — final destination unconfirmed.")
 
     report.score = min(report.score, 100)
     return report

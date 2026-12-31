@@ -21,4 +21,4 @@ We will acknowledge reports and aim to fix confirmed issues promptly.
 ## Scope notes
 
 - The tool intentionally makes outbound HTTP requests when resolving redirects or checking domain age. Use `--offline` / `--no-resolve` / `--no-age` when you need fully offline analysis.
-- Private/reserved IP ranges are blocked in the redirect resolver as a basic SSRF mitigation.
+- The redirect resolver connects only to validated, globally routable addresses: each hop is resolved once, every returned address must be public, and the connection is pinned to a validated address so a changing DNS answer cannot redirect it elsewhere. TLS certificate verification still uses the original hostname. Only the default port for the scheme is requested, credential-bearing URLs are never requested, and page content is never downloaded (HEAD only). A chain that cannot be verified to the end is reported as unconfirmed, never as the real destination.

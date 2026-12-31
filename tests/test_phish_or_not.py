@@ -184,6 +184,230 @@ def test_json_cli():
     assert "score" in data
 
 
+
+# --- Public-only outbound policy (PHISH-001): simulated DNS + fake transport ---
+
+class _FakeSocket:
+    """Socket stand-in that replays one canned HTTP response."""
+
+    def __init__(self, response: bytes):
+        self._response = response
+        self.sent = b""
+
+    def sendall(self, data):
+        self.sent += data
+
+    def makefile(self, mode):
+        import io
+        return io.BytesIO(self._response)
+
+    def settimeout(self, timeout):
+        pass
+
+    def close(self):
+        pass
+
+
+def _fake_dns(answers):
+    """getaddrinfo stand-in: answers maps host -> list of IPs (or raises)."""
+    calls = []
+
+    def getaddrinfo(host, port, type=None):
+        calls.append(host)
+        result = answers[host]
+        if isinstance(result, Exception):
+            raise result
+        return [(2, 1, 6, "", (ip, port)) for ip in result]
+
+    getaddrinfo.calls = calls
+    return getaddrinfo
+
+
+def _fake_connect(responses):
+    """Connector stand-in recording (address, port, server_hostname)."""
+    calls = []
+    queue = list(responses)
+
+    def connect(address, port, timeout, server_hostname):
+        calls.append((address, port, server_hostname))
+        return _FakeSocket(queue.pop(0))
+
+    connect.calls = calls
+    return connect
+
+
+def _http(status, location=None):
+    lines = [f"HTTP/1.1 {status} X"]
+    if location:
+        lines.append(f"Location: {location}")
+    lines += ["Content-Length: 0", "", ""]
+    return "\r\n".join(lines).encode()
+
+
+def test_public_ip_classification():
+    from phish_or_not import _is_public_ip
+    for good in ("8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"):
+        assert _is_public_ip(good), good
+    for bad in ("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+                "169.254.169.254", "100.64.0.1", "192.0.2.1", "198.18.0.1",
+                "224.0.0.1", "240.0.0.1", "255.255.255.255", "0.0.0.0",
+                "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1",
+                "2001:db8::1", "not-an-ip"):
+        assert not _is_public_ip(bad), bad
+
+
+def test_resolver_connects_only_to_validated_address():
+    # DNS answer changes after the check would be rebinding; the resolver
+    # resolves once per hop and pins the connection to the validated IP,
+    # keeping TLS hostname verification on the original name.
+    from phish_or_not import resolve_redirects_detailed
+    dns = _fake_dns({"bit.ly": ["93.184.216.34"],
+                     "example.com": ["93.184.216.35"]})
+    connect = _fake_connect([_http(301, "https://example.com/final"),
+                             _http(200)])
+    result = resolve_redirects_detailed("https://bit.ly/abc",
+                                        _getaddrinfo=dns, _connect=connect)
+    assert result.complete and not result.blocked
+    assert result.chain == ["https://bit.ly/abc", "https://example.com/final"]
+    assert connect.calls == [("93.184.216.34", 443, "bit.ly"),
+                             ("93.184.216.35", 443, "example.com")]
+    assert dns.calls == ["bit.ly", "example.com"]  # once per hop, no re-resolve
+
+
+def test_resolver_blocks_mixed_and_private_answers():
+    from phish_or_not import resolve_redirects_detailed
+    for answers in ({"bit.ly": ["93.184.216.34", "127.0.0.1"]},
+                    {"bit.ly": ["169.254.169.254"]},
+                    {"bit.ly": []}):
+        connect = _fake_connect([])
+        result = resolve_redirects_detailed("https://bit.ly/abc",
+                                            _getaddrinfo=_fake_dns(answers),
+                                            _connect=connect)
+        assert not result.complete and result.blocked, answers
+        assert result.chain == []
+        assert connect.calls == []  # zero connections to denied endpoints
+
+
+def test_resolver_blocked_redirect_target_is_not_the_destination():
+    from phish_or_not import resolve_redirects_detailed
+    dns = _fake_dns({"bit.ly": ["93.184.216.34"],
+                     "internal.example": ["10.0.0.5"]})
+    connect = _fake_connect([_http(302, "http://internal.example/admin")])
+    result = resolve_redirects_detailed("https://bit.ly/abc",
+                                        _getaddrinfo=dns, _connect=connect)
+    assert not result.complete and result.blocked
+    assert result.chain == ["https://bit.ly/abc"]  # target never visited/listed
+    assert len(connect.calls) == 1
+
+
+def test_resolver_rejects_credentials_and_nondefault_ports():
+    from phish_or_not import resolve_redirects_detailed
+    dns = _fake_dns({"bit.ly": ["93.184.216.34"],
+                     "example.com": ["93.184.216.35"]})
+    for target in ("https://user:pass@example.com/",
+                   "https://example.com:8443/",
+                   "ftp://example.com/file"):
+        connect = _fake_connect([_http(302, target)])
+        result = resolve_redirects_detailed("https://bit.ly/abc",
+                                            _getaddrinfo=dns, _connect=connect)
+        assert not result.complete, target
+        assert result.chain == ["https://bit.ly/abc"]
+        assert len(connect.calls) == 1  # second hop never connected
+
+
+def test_resolver_loop_hop_and_time_budgets():
+    from phish_or_not import resolve_redirects_detailed
+    dns = _fake_dns({"a.example": ["93.184.216.34"],
+                     "b.example": ["93.184.216.35"]})
+    connect = _fake_connect([_http(302, "https://b.example/"),
+                             _http(302, "https://a.example/")])
+    result = resolve_redirects_detailed("https://a.example/",
+                                        _getaddrinfo=dns, _connect=connect)
+    assert not result.complete and result.reason == "redirect_loop"
+
+    connect = _fake_connect([_http(302, "https://b.example/1"),
+                             _http(302, "https://a.example/2"),
+                             _http(302, "https://b.example/3")])
+    result = resolve_redirects_detailed("https://a.example/", max_hops=2,
+                                        _getaddrinfo=dns, _connect=connect)
+    assert not result.complete and result.reason == "too_many_redirects"
+    assert len(result.chain) == 3
+
+    connect = _fake_connect([])
+    result = resolve_redirects_detailed("https://a.example/", total_timeout=0,
+                                        _getaddrinfo=dns, _connect=connect)
+    assert not result.complete and result.reason == "timeout"
+    assert connect.calls == []
+
+
+def test_tls_verifies_original_hostname():
+    # The real connector wraps the pinned-IP socket with the hostname, so
+    # SNI and certificate verification stay bound to the name, not the IP.
+    import phish_or_not
+    seen = {}
+
+    class FakeContext:
+        check_hostname = True
+
+        def wrap_socket(self, sock, server_hostname=None):
+            seen["server_hostname"] = server_hostname
+            return sock
+
+    real_create = phish_or_not.socket.create_connection
+    real_context = phish_or_not.ssl.create_default_context
+    phish_or_not.socket.create_connection = lambda addr, timeout=None: _FakeSocket(b"")
+    phish_or_not.ssl.create_default_context = lambda: FakeContext()
+    try:
+        phish_or_not._connect_validated("93.184.216.34", 443, 3.0, "bit.ly")
+    finally:
+        phish_or_not.socket.create_connection = real_create
+        phish_or_not.ssl.create_default_context = real_context
+    assert seen["server_hostname"] == "bit.ly"
+
+
+def test_unverified_chain_is_not_scored_as_destination():
+    from phish_or_not import RedirectResolution
+    fake = lambda url: RedirectResolution(
+        chain=[url, "https://www.nubank.com.br"], complete=False, blocked=True)
+    r = analyze("https://bit.ly/3xYzAbc", resolver=fake)
+    assert r.redirect_complete is False
+    assert r.host == "bit.ly"  # official destination was never verified
+    assert r.score >= 30, r.score
+    assert r.to_dict()["redirect_complete"] is False
+
+
+def test_offline_never_resolves():
+    def exploding(url):
+        raise AssertionError("resolver must not run offline")
+    r = analyze("https://bit.ly/3xYzAbc", resolve=False, resolver=exploding)
+    assert r.redirect_complete is None
+
+
+def test_numeric_ip_forms_are_blocked():
+    # inet_aton-style spellings of loopback must not slip past validation.
+    from phish_or_not import _validated_addresses
+    for host in ("2130706433", "0x7f000001", "0177.0.0.1", "127.1"):
+        assert _validated_addresses(host, 80) is None, host
+
+
+def test_shortener_without_redirect_stays_unresolved():
+    from phish_or_not import RedirectResolution
+    fake = lambda url: RedirectResolution(chain=[url], complete=True,
+                                          final_status=403)
+    r = analyze("https://bit.ly/3xYzAbc", resolver=fake)
+    assert r.score >= 25, r.score  # shortener + unresolved destination
+
+
+def test_resolver_rejects_single_label_hosts():
+    from phish_or_not import resolve_redirects_detailed
+    dns = _fake_dns({"bit.ly": ["93.184.216.34"]})
+    connect = _fake_connect([_http(302, "http://metadata/latest/meta-data/")])
+    result = resolve_redirects_detailed("https://bit.ly/abc",
+                                        _getaddrinfo=dns, _connect=connect)
+    assert not result.complete and result.blocked
+    assert len(connect.calls) == 1
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(globals().items())
              if name.startswith("test_") and callable(fn)]
