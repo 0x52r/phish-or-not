@@ -93,6 +93,9 @@ def run(corpus: list[dict]) -> dict:
                                 for r in scored if r["split"] == "calibration"]),
         "held_out": metrics([(r["label"], r["predicted_positive"])
                              for r in scored if r["split"] == "held_out"]),
+        "threshold_sweep": {
+            str(th): metrics([(r["label"], r["score"] >= th) for r in scored])
+            for th in (10, 30, 60)},
         "errors": [{"id": r["id"], "label": r["label"], "score": r["score"],
                     "split": r["split"]}
                    for r in scored
@@ -128,6 +131,10 @@ def format_report(report: dict) -> str:
             f"TP={c['tp']} FN={c['fn']} FP={c['fp']} TN={c['tn']} | "
             f"precision={_fmt(m['precision'])} recall={_fmt(m['recall'])} "
             f"F1={_fmt(m['f1'])} FPR={_fmt(m['false_positive_rate'])}")
+    for th, m in report["threshold_sweep"].items():
+        c = m["confusion"]
+        lines.append(f"threshold >= {th}: TP={c['tp']} FN={c['fn']} "
+                     f"FP={c['fp']} TN={c['tn']} recall={_fmt(m['recall'])}")
     lines.append(f"errors: {report['errors']}")
     lines.append(f"limitations: {report['limitations']}")
     return "\n".join(lines)

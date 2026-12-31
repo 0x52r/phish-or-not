@@ -607,6 +607,21 @@ def test_benchmark_metrics_hand_counted():
     assert "not field accuracy" in report1["limitations"]
 
 
+
+def test_www_is_not_subdomain_camouflage():
+    # PHISH-008: official hosts must not score for a leading www.
+    assert analyze("https://www.pagseguro.uol.com.br").score == 0
+    assert analyze("https://www.receita.fazenda.gov.br").score == 0
+    # ...but real subdomain stacking still fires, www or not.
+    stacked = analyze("https://login.seguro.banco-exemplo.com.br")
+    assert any("subdom" in f.en.lower() for f in stacked.findings)
+    stacked_www = analyze("https://www.login.seguro.banco-exemplo.com.br")
+    assert any("subdom" in f.en.lower() for f in stacked_www.findings)
+    # score cap and threshold boundary stay put
+    worst = analyze("http://nubank-seguro-login.xyz/verifique-urgente")
+    assert worst.score <= 100
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(globals().items())
              if name.startswith("test_") and callable(fn)]

@@ -745,7 +745,13 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
                    f"The '.{tld}' ending is heavily used by scam sites (cheap and disposable).")
 
     # 7. Subdomínios demais / Too many subdomains
+    # A leading "www" is convention, not camouflage (PHISH-008): official
+    # hosts like www.receita.fazenda.gov.br must not score for it.
     subdomains = host[: -len(domain)].strip(".") if domain and host != domain else ""
+    if subdomains == "www":
+        subdomains = ""
+    elif subdomains.startswith("www."):
+        subdomains = subdomains[4:]
     if subdomains and len(subdomains.split(".")) >= 2:
         report.add(15, f"Muitos subdomínios ('{subdomains}.') — truque para o nome parecer oficial.",
                    f"Many subdomains ('{subdomains}.') — a trick to make the name look official.")
