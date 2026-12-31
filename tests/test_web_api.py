@@ -220,6 +220,61 @@ def test_extension_minimal_permissions_no_idle_traffic():
     assert "innerHTML" not in popup
 
 
+
+def test_bots_synthetic_events_no_real_messages():
+    # PHISH-012: mocked adapters, synthetic events, nothing real sent.
+    import hashlib
+    import hmac as _hmac
+    import sys as _sys
+    root = os.path.join(os.path.dirname(__file__), "..")
+    _sys.path.insert(0, root)
+    from bots.core import Dedupe, verdict_text
+    from bots.telegram import handle_update
+    from bots.whatsapp import ENABLED, handle_event, verify_signature
+
+    def offline(url, **kw):
+        return real_analyze(url, resolve=False, check_age=False)
+
+    secret = "synthetic-secret"
+    update = {"update_id": 52, "message": {
+        "chat": {"id": 1, "type": "private"},
+        "from": {"language_code": "pt-BR"},
+        "text": "olha https://nubank-seguro-login.xyz/verifique?token=SECRET-MARKER"}}
+    dedupe = Dedupe()
+    reply = handle_update(update, secret, secret, dedupe, analyzer=offline)
+    assert reply["disable_web_page_preview"] is True
+    assert "Risco:" in reply["text"] and "SECRET-MARKER" not in reply["text"]
+    assert "nubank-seguro-login.xyz/verifique" not in reply["text"]
+    # duplicate delivery and bad secret stay silent
+    assert handle_update(update, secret, secret, dedupe, analyzer=offline) is None
+    assert handle_update(update, "wrong", secret, Dedupe(), analyzer=offline) is None
+    group = {"update_id": 53, "message": {
+        "chat": {"id": 2, "type": "group"}, "text": "https://example.com"}}
+    assert handle_update(group, secret, secret, Dedupe(), analyzer=offline) is None
+    assert handle_update({"bogus": True}, secret, secret, Dedupe()) is None
+
+    # WhatsApp: disabled by default; synthetic replay only when enabled
+    event = {"entry": [{"changes": [{"value": {"messages": [{
+        "id": "wamid.synthetic", "from": "5500000000000",
+        "text": {"body": "https://bit.ly/exemplo52"}}]}}]}]}
+    assert ENABLED is False
+    assert handle_event(event, Dedupe(), analyzer=offline) is None
+    wa_dedupe = Dedupe()
+    wa = handle_event(event, wa_dedupe, analyzer=offline, enabled=True)
+    assert wa["text"]["preview_url"] is False and "Risco:" in wa["text"]["body"]
+    assert handle_event(event, wa_dedupe, analyzer=offline, enabled=True) is None
+    body = b'{"synthetic":true}'
+    sig = "sha256=" + _hmac.new(b"app-secret", body, hashlib.sha256).hexdigest()
+    assert verify_signature(body, sig, "app-secret")
+    assert not verify_signature(body, sig, "other")
+
+    # failure never echoes the URL and never implies safety
+    def boom(url, **kw):
+        raise RuntimeError("down")
+    text = verdict_text("https://example.com/SECRET-MARKER", "en", analyzer=boom)
+    assert "SECRET-MARKER" not in text and "NOT mean" in text
+
+
 if __name__ == "__main__":
     failures = 0
     tests = [(name, fn) for name, fn in sorted(globals().items())
