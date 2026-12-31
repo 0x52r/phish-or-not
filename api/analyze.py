@@ -13,18 +13,28 @@ Security notes / Notas de segurança:
   for a public endpoint.
 - URLs carrying credentials (user:pass@host) are analyzed offline:
   we never replay someone's credentials to a third-party server.
-- Best-effort per-IP rate limit (in-memory, per instance). It raises the
-  cost of abuse; it is not a hard guarantee on serverless infrastructure.
+- Rate limiting is enforced first at the platform edge (Vercel WAF rule:
+  30 requests / 600s per IP on POST /api/analyze, fixed window, 429;
+  counters are per region — see SECURITY.md). The in-function limiter
+  below is defense in depth for environments the edge rule does not
+  cover (previews, local runs): best-effort, in-memory, per instance.
+- Client identity comes from headers the platform sets/overwrites at
+  its edge (x-vercel-forwarded-for, then x-forwarded-for); values are
+  validated as IP addresses before use. Outside that trust boundary
+  (e.g. running this handler directly) forwarding headers are
+  client-controlled and identity is only as good as the deployment.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import sys
+import threading
 import time
-from collections import defaultdict, deque
+from collections import deque
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
@@ -35,20 +45,83 @@ from phish_or_not import analyze, fetch_domain_age_days, resolve_redirects_detai
 MAX_BODY_BYTES = 4096
 MAX_URL_CHARS = 2048
 RATE_LIMIT = 30          # requests …
-RATE_WINDOW = 600        # … per 10 minutes, per IP (best effort)
+RATE_WINDOW = 600        # … per 10 minutes, per IP
+MAX_TRACKED_CLIENTS = 10_000  # bounded retention for the fallback limiter
 
-_hits: dict[str, deque] = defaultdict(deque)
+
+class _RateLimiter:
+    """Sliding-window limiter with bounded, expiring state.
+
+    Idle client entries are removed, the number of tracked clients is
+    capped (oldest-idle evicted first), and a lock makes concurrent
+    requests on one instance share one budget. This is the fallback
+    layer; the shared cross-instance budget lives at the platform edge.
+    """
+
+    def __init__(self, limit: int = RATE_LIMIT, window: float = RATE_WINDOW,
+                 max_clients: int = MAX_TRACKED_CLIENTS):
+        self.limit = limit
+        self.window = window
+        self.max_clients = max_clients
+        self._hits: dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.window
+        idle = [ip for ip, bucket in self._hits.items()
+                if not bucket or bucket[-1] <= cutoff]
+        for ip in idle:
+            del self._hits[ip]
+        while len(self._hits) > self.max_clients:
+            oldest = min(self._hits, key=lambda ip: self._hits[ip][-1])
+            del self._hits[oldest]
+
+    def allow(self, ip: str, now: float | None = None) -> tuple[bool, int]:
+        """Record a request; return (allowed, retry_after_seconds)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            bucket = self._hits.setdefault(ip, deque())
+            while bucket and bucket[0] <= now - self.window:
+                bucket.popleft()
+            if len(bucket) >= self.limit:
+                retry_after = max(1, int(bucket[0] + self.window - now) + 1)
+                return False, retry_after
+            bucket.append(now)
+            if len(self._hits) > self.max_clients:
+                self._prune(now)
+            return True, 0
+
+    def __len__(self) -> int:
+        return len(self._hits)
+
+
+_limiter = _RateLimiter()
 
 
 def _rate_limited(ip: str, now: float | None = None) -> bool:
-    now = time.time() if now is None else now
-    bucket = _hits[ip]
-    while bucket and bucket[0] <= now - RATE_WINDOW:
-        bucket.popleft()
-    if len(bucket) >= RATE_LIMIT:
-        return True
-    bucket.append(now)
-    return False
+    return not _limiter.allow(ip, now)[0]
+
+
+def _client_ip(headers, fallback: str) -> str:
+    """Derive client identity from platform-set forwarding headers.
+
+    Only values that parse as IP addresses are accepted (normalized, so
+    equivalent spellings share one budget); anything else falls back to
+    the direct peer address. See the trust-boundary note at the top.
+    """
+    for name in ("x-vercel-forwarded-for", "x-forwarded-for"):
+        raw = headers.get(name)
+        if not raw:
+            continue
+        candidate = raw.split(",")[0].strip()
+        try:
+            ip = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return str(ip)
+    return fallback
 
 
 def handle_analyze(payload: object, analyzer=analyze) -> tuple[int, dict]:
@@ -84,20 +157,25 @@ def handle_analyze(payload: object, analyzer=analyze) -> tuple[int, dict]:
 
 
 class handler(BaseHTTPRequestHandler):
-    def _send_json(self, status: int, body: dict) -> None:
+    def _send_json(self, status: int, body: dict,
+                   extra_headers: dict | None = None) -> None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
     def do_POST(self) -> None:  # noqa: N802 (Vercel/BaseHTTPRequestHandler API)
-        ip = (self.headers.get("x-forwarded-for") or self.client_address[0]).split(",")[0].strip()
-        if _rate_limited(ip):
-            self._send_json(429, {"error": "rate_limited"})
+        ip = _client_ip(self.headers, self.client_address[0])
+        allowed, retry_after = _limiter.allow(ip)
+        if not allowed:
+            self._send_json(429, {"error": "rate_limited"},
+                            {"Retry-After": str(retry_after)})
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)

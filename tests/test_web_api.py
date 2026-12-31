@@ -67,12 +67,67 @@ def test_credentials_never_resolved():
 
 
 def test_rate_limit():
-    web._hits.clear()
+    web._limiter = web._RateLimiter()
     for _ in range(web.RATE_LIMIT):
         assert not web._rate_limited("203.0.113.7", now=1000.0)
     assert web._rate_limited("203.0.113.7", now=1000.0)
     assert not web._rate_limited("203.0.113.8", now=1000.0)  # other IP unaffected
     assert not web._rate_limited("203.0.113.7", now=1000.0 + web.RATE_WINDOW + 1)
+
+
+def test_rate_limit_retry_after_and_window_expiry():
+    limiter = web._RateLimiter(limit=2, window=600)
+    assert limiter.allow("203.0.113.7", now=1000.0) == (True, 0)
+    assert limiter.allow("203.0.113.7", now=1100.0) == (True, 0)
+    allowed, retry_after = limiter.allow("203.0.113.7", now=1200.0)
+    assert not allowed and 400 < retry_after <= 401
+    # Oldest hit expires first (sliding window), freeing exactly one slot.
+    assert limiter.allow("203.0.113.7", now=1600.1)[0]
+    assert not limiter.allow("203.0.113.7", now=1600.1)[0]
+
+
+def test_rate_limiter_idle_entries_removed_and_bounded():
+    limiter = web._RateLimiter(limit=5, window=600, max_clients=3)
+    for i in range(3):
+        limiter.allow(f"203.0.113.{i}", now=1000.0)
+    assert len(limiter) == 3
+    # A later request prunes idle entries instead of growing forever.
+    limiter.allow("198.51.100.1", now=1000.0 + 601)
+    assert len(limiter) == 1
+    # Hard cap: tracked clients never exceed max_clients.
+    for i in range(10):
+        limiter.allow(f"192.0.2.{i}", now=2000.0 + i)
+    assert len(limiter) <= 3
+
+
+def test_rate_limiter_concurrent_workers_share_budget():
+    import threading
+    limiter = web._RateLimiter(limit=50, window=600)
+    results = []
+    def worker():
+        for _ in range(25):
+            results.append(limiter.allow("203.0.113.7", now=1000.0)[0])
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sum(results) == 50  # exactly the budget, no race overshoot
+
+
+def test_client_ip_identity():
+    # Platform header wins; equivalent spellings normalize to one identity.
+    headers = {"x-vercel-forwarded-for": "203.0.113.7",
+               "x-forwarded-for": "198.51.100.9"}
+    assert web._client_ip(headers, "10.0.0.1") == "203.0.113.7"
+    assert web._client_ip({"x-forwarded-for": "203.0.113.7, 10.0.0.1"},
+                          "10.0.0.1") == "203.0.113.7"
+    assert web._client_ip({"x-forwarded-for": "::ffff:203.0.113.7"},
+                          "10.0.0.1") == "203.0.113.7"
+    # Garbage forwarding metadata cannot mint a fresh identity.
+    assert web._client_ip({"x-forwarded-for": "not-an-ip"},
+                          "203.0.113.7") == "203.0.113.7"
+    assert web._client_ip({}, "203.0.113.7") == "203.0.113.7"
 
 
 if __name__ == "__main__":
