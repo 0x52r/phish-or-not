@@ -44,7 +44,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from phish_or_not import InvalidURL, analyze, fetch_domain_age_days, parse_url_input, resolve_redirects_detailed  # noqa: E402
+from phish_or_not import InvalidURL, analyze, fetch_domain_age_days, parse_url_input, redact_url, resolve_redirects_detailed  # noqa: E402
 
 MAX_BODY_BYTES = 4096
 MAX_URL_CHARS = 2048
@@ -147,7 +147,19 @@ def handle_analyze(payload: object, analyzer=analyze) -> tuple[int, dict]:
         check_age=True,
         age_provider=lambda d: fetch_domain_age_days(d, timeout=4.0),
     )
-    return 200, report.to_dict()
+    body = report.to_dict()
+    # PHISH-006: web output never echoes credentials, path, query or
+    # fragment of the submitted link or of redirect hops.
+    sensitive = [body["url"], *body["redirect_chain"]]
+    body["url"] = redact_url(body["url"])
+    body["redirect_chain"] = [redact_url(hop) for hop in body["redirect_chain"]]
+    for finding in body["findings"]:
+        for raw in sensitive:
+            if raw and raw in finding["en"]:
+                finding["en"] = finding["en"].replace(raw, redact_url(raw))
+            if raw and raw in finding["pt"]:
+                finding["pt"] = finding["pt"].replace(raw, redact_url(raw))
+    return 200, body
 
 
 class handler(BaseHTTPRequestHandler):

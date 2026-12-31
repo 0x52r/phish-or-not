@@ -361,6 +361,21 @@ def parse_url_input(raw: object) -> ParsedURL:
     )
 
 
+def redact_url(raw: str) -> str:
+    """Scheme + host only; credentials/path/query/fragment never shared.
+
+    Used for web output and shared verdicts (PHISH-006): the sensitive
+    parts of a submitted link stay with the person who submitted it.
+    """
+    try:
+        parsed = parse_url_input(raw)
+    except InvalidURL:
+        return "(redacted)"
+    host = f"[{parsed.host}]" if ":" in parsed.host else parsed.host
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{host}{port}/…"
+
+
 # ---------------------------------------------------------------------------
 # Redirect resolution / Resolução de redirecionamentos (v0.2, hardened v0.4.x)
 # ---------------------------------------------------------------------------

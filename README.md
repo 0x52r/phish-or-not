@@ -48,7 +48,7 @@ The web app and CLI use the same scoring rules. Results can differ when input va
 
 **Privacy:** The web app sends the submitted URL to its API. It can check domain age through RDAP and follow redirects for known shorteners. When the URL contains credentials, the API disables redirect resolution, but a domain lookup may still occur.
 
-The page can retain the original URL in its address fragment. That fragment can appear in browser history or in a shared link. Do not submit or share private URLs, passwords or access tokens. For local analysis without network lookups, use the CLI with `--offline`.
+Shared verdicts contain only the score, level and host — never the submitted URL, which also stays out of the address bar and browser history. Legacy links that still carry a URL in the fragment only pre-fill the form; nothing is submitted without your click. Still, do not submit private URLs, passwords or access tokens. For local analysis without network lookups, use the CLI with `--offline`.
 
 [Open the web app](https://phish-or-not-0x52r.vercel.app)
 
@@ -117,7 +117,7 @@ A aplicação web e a linha de comando usam as mesmas regras de pontuação. Os 
 
 **Privacidade:** A aplicação web envia a URL informada à API. Ela pode consultar a idade do domínio por RDAP e seguir redirecionamentos de encurtadores conhecidos. Quando a URL contém credenciais, a API desativa o seguimento de redirecionamentos, mas ainda pode consultar o domínio.
 
-A página pode manter a URL original no fragmento do endereço. Esse fragmento pode aparecer no histórico do navegador ou em um link compartilhado. Não envie nem compartilhe URLs privadas, senhas ou tokens de acesso. Para análise local sem consultas de rede, use a linha de comando com `--offline`.
+Vereditos compartilhados contêm só nota, nível e domínio — nunca a URL enviada, que também fica fora da barra de endereços e do histórico. Links antigos que ainda carregam uma URL no fragmento só preenchem o campo; nada é enviado sem o seu clique. Mesmo assim, não envie URLs privadas, senhas ou tokens de acesso. Para análise local sem consultas de rede, use a linha de comando com `--offline`.
 
 [Abrir a aplicação web](https://phish-or-not-0x52r.vercel.app)
 
