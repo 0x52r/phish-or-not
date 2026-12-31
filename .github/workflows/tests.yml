@@ -19,5 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Run tests
+      - name: Run CLI tests
         run: python3 tests/test_phish_or_not.py
+      - name: Run web API tests
+        run: python3 tests/test_web_api.py
