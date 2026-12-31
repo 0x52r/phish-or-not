@@ -577,6 +577,36 @@ def test_rdap_redirects_bounded_https_only():
         pass
 
 
+
+def test_benchmark_metrics_hand_counted():
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        "run_benchmark",
+        os.path.join(os.path.dirname(__file__), "..", "benchmark", "run_benchmark.py"))
+    bench = importlib.util.module_from_spec(spec); spec.loader.exec_module(bench)
+    pairs = [("phishing", True), ("phishing", True), ("phishing", False),
+             ("legitimate", True), ("legitimate", False), ("legitimate", False)]
+    m = bench.metrics(pairs)
+    assert m["confusion"] == {"tp": 2, "fn": 1, "fp": 1, "tn": 2}
+    assert abs(m["precision"] - 2/3) < 1e-9 and abs(m["recall"] - 2/3) < 1e-9
+    assert abs(m["false_positive_rate"] - 1/3) < 1e-9
+    empty = bench.metrics([])
+    assert empty["precision"] is None and empty["recall"] is None
+    # duplicate groups never split across calibration/held-out
+    corpus = bench.load_corpus()
+    from urllib.parse import urlparse
+    by_domain = {}
+    for row in corpus:
+        host = urlparse(row["url"]).hostname or ""
+        group = phish.registrable_domain(host) or row["family"]
+        by_domain.setdefault((row["family"], group), set()).add(bench.split_of(row))
+    assert all(len(s) == 1 for s in by_domain.values())
+    report1, report2 = bench.run(corpus), bench.run(corpus)
+    assert report1["overall"] == report2["overall"]  # repeatable offline
+    assert report1["overall"]["counts"] == {"phishing": 30, "legitimate": 30}
+    assert "not field accuracy" in report1["limitations"]
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(globals().items())
              if name.startswith("test_") and callable(fn)]
