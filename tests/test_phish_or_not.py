@@ -185,8 +185,9 @@ def test_json_cli():
 
 
 if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print(f"OK {name}")
-    print("Todos os testes passaram / All tests passed ✅")
+    tests = [(name, fn) for name, fn in sorted(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    for name, fn in tests:
+        fn()
+        print(f"OK {name}")
+    print(f"Todos os {len(tests)} testes passaram / All {len(tests)} tests passed ✅")

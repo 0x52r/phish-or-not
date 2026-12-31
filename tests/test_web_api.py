@@ -77,14 +77,17 @@ def test_rate_limit():
 
 if __name__ == "__main__":
     failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"OK {name}")
-            except AssertionError as exc:
-                failures += 1
-                print(f"FAIL {name}: {exc}")
+    tests = [(name, fn) for name, fn in sorted(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"OK {name}")
+        except AssertionError as exc:
+            failures += 1
+            print(f"FAIL {name}: {exc}")
     if failures:
+        print(f"{failures} de {len(tests)} testes falharam / "
+              f"{failures} of {len(tests)} tests failed ❌")
         sys.exit(1)
-    print("Todos os testes passaram / All tests passed ✅")
+    print(f"Todos os {len(tests)} testes passaram / All {len(tests)} tests passed ✅")

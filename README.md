@@ -82,7 +82,10 @@ This is an educational heuristic tool, not a guarantee. A low score doesn't prov
 
 ```bash
 python3 tests/test_phish_or_not.py
+python3 tests/test_web_api.py
 ```
+
+Both suites run offline and in every CI matrix job (Python 3.10–3.13).
 
 ---
 

@@ -16,6 +16,7 @@ Thanks for considering a contribution. This tool aims to stay **simple, dependen
 git clone https://github.com/0x52r/phish-or-not.git
 cd phish-or-not
 python3 tests/test_phish_or_not.py
+python3 tests/test_web_api.py
 ```
 
 No external dependencies. Python 3.10+.
