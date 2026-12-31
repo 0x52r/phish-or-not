@@ -125,7 +125,7 @@ const I18N = {
     tagline: "Paste a suspicious link. Get a plain-English verdict — and why.",
     placeholder: "Paste the suspicious link here…",
     go: "Check", checking: "Checking…", tryLabel: "Try:",
-    privacy: "The link is sent to the server only to be analyzed — it is not stored. Shortened links are resolved (HEAD requests only, no page content downloaded).",
+    privacy: "The link is sent to the server only to be analyzed — it is not stored, and shared verdicts never include it. Shortened links are resolved with HEAD requests to the destination (no page content downloaded), and the domain's registration date is checked via RDAP.",
     hostLabel: "🌐 Real domain:", chainLabel: "🔀 Redirect chain:",
     noFindings: "No classic scam signals found in this link.",
     tip: "💡 When in doubt: don't click. Open the official app or site by typing the address yourself.",
@@ -140,7 +140,7 @@ const I18N = {
     tagline: "Cole um link suspeito e receba um veredito em português simples — e o porquê.",
     placeholder: "Cole o link suspeito aqui…",
     go: "Verificar", checking: "Verificando…", tryLabel: "Teste:",
-    privacy: "O link é enviado ao servidor só para ser analisado — não fica armazenado. Links encurtados são resolvidos (só requisições HEAD, sem baixar o conteúdo da página).",
+    privacy: "O link é enviado ao servidor só para ser analisado — não fica armazenado, e vereditos compartilhados nunca o incluem. Links encurtados são resolvidos com requisições HEAD ao destino (sem baixar o conteúdo da página), e a data de registro do domínio é consultada via RDAP.",
     hostLabel: "🌐 Domínio real:", chainLabel: "🔀 Cadeia de redirecionamentos:",
     noFindings: "Nenhum sinal clássico de golpe encontrado neste link.",
     tip: "💡 Na dúvida: não clique. Abra o app ou site oficial digitando o endereço você mesmo.",
@@ -240,10 +240,9 @@ async function analyze(url) {
     lastReport = data;
     lastUrl = url;
     render(data);
-    // Shareable verdict: the analyzed URL rides in the fragment (#…),
-    // which browsers never send to the server — it stays out of logs.
-    history.replaceState(null, "", "#u=" + btoa(unescape(encodeURIComponent(url)))
-      .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+    // PHISH-006: the analyzed URL never enters the address bar, history
+    // or shared verdicts — a fragment is not a confidentiality boundary.
+    history.replaceState(null, "", location.pathname);
   } catch (err) {
     const box = $("error");
     box.textContent = err.message === "rate_limited" ? t.rateLimited : t.error;
@@ -257,7 +256,7 @@ async function analyze(url) {
 function verdictText() {
   const t = I18N[lang];
   return t.shareText(lastReport.score, lastReport.level[lang], lastReport.host)
-    + "\n" + location.href;
+    + "\n" + location.origin + location.pathname;
 }
 
 $("form").addEventListener("submit", e => {
@@ -291,14 +290,15 @@ $("copy").addEventListener("click", async () => {
 
 applyLang();
 
-// Arrived from a shared verdict link? Pre-fill and analyze it.
+// Legacy shared link (#u=…): pre-fill only, strip the fragment from
+// history immediately, and wait for the person's explicit click —
+// opening a link must not submit a URL on their behalf (PHISH-006).
 if (location.hash.startsWith("#u=")) {
   try {
     const b64 = location.hash.slice(3).replace(/-/g, "+").replace(/_/g, "/");
-    const url = decodeURIComponent(escape(atob(b64)));
-    $("url").value = url;
-    analyze(url);
+    $("url").value = decodeURIComponent(escape(atob(b64)));
   } catch { /* malformed fragment — just show the empty form */ }
+  history.replaceState(null, "", location.pathname);
 }
 </script>
 </body>

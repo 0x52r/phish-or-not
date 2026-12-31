@@ -155,6 +155,29 @@ def test_api_rejects_shared_invalid_table():
         assert status == 400 and body == {"error": "invalid_url"}, raw
 
 
+
+def test_web_output_redacts_sensitive_url_parts():
+    import json as _json
+    marker = "SECRET-MARKER-52"
+    status, body = web.handle_analyze(
+        {"url": f"https://user:{marker}@example.com/{marker}?token={marker}#{marker}"},
+        analyzer=fake_analyzer_factory([]))
+    assert status == 200
+    assert marker not in _json.dumps(body)
+    assert body["url"] == "https://example.com/…"
+
+
+def test_index_never_shares_or_auto_submits_url():
+    import os
+    html = open(os.path.join(os.path.dirname(__file__), "..", "index.html"),
+                encoding="utf-8").read()
+    assert "location.href" not in html          # share = verdict + site root
+    assert '"#u=" +' not in html                # URL never written to fragment
+    legacy = html.split('location.hash.startsWith("#u=")')[1]
+    assert "analyze(" not in legacy             # legacy link needs a click
+    assert "RDAP" in html                       # privacy notice matches behavior
+
+
 if __name__ == "__main__":
     failures = 0
     tests = [(name, fn) for name, fn in sorted(globals().items())
