@@ -11,8 +11,10 @@ Security notes / Notas de segurança:
   HEAD requests only, and every hop connects only to a validated public
   address (see phish_or_not.resolve_redirects_detailed) — SSRF hygiene
   for a public endpoint.
-- URLs carrying credentials (user:pass@host) are analyzed offline:
-  we never replay someone's credentials to a third-party server.
+- For URLs with embedded credentials, the API skips redirect resolution.
+  It may still query the domain’s registration date via RDAP.
+- Para URLs com credenciais embutidas, a API não segue redirecionamentos.
+  Ainda pode consultar a data de registro do domínio via RDAP.
 - Rate limiting is enforced first at the platform edge (Vercel WAF rule:
   30 requests / 600s per IP on POST /api/analyze, fixed window, 429;
   counters are per region — see SECURITY.md). The in-function limiter
