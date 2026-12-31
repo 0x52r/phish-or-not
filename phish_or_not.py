@@ -143,6 +143,10 @@ class Report:
     redirect_complete: bool | None = None
     # True when the input had no scheme and HTTPS was assumed (PHISH-005).
     scheme_assumed: bool = False
+    # ok | unknown | skipped — missing RDAP data is never inferred trust
+    # or risk (PHISH-009).
+    domain_age_status: str = "skipped"
+    domain_age_days: int | None = None
 
     def add(self, points: int, pt: str, en: str) -> None:
         self.score += points
@@ -170,6 +174,8 @@ class Report:
             "redirect_chain": self.chain,
             "redirect_complete": self.redirect_complete,
             "scheme_assumed": self.scheme_assumed,
+            "domain_age_status": self.domain_age_status,
+            "domain_age_days": self.domain_age_days,
             "findings": [
                 {"points": f.points, "en": f.en, "pt": f.pt}
                 for f in sorted(self.findings, key=lambda x: -x.points)
@@ -609,33 +615,86 @@ def resolve_redirects(url: str, max_hops: int = 10, timeout: float = 8.0) -> lis
     return resolve_redirects_detailed(url, max_hops=max_hops, timeout=timeout).chain
 
 
-def fetch_domain_age_days(domain: str, timeout: float = 8.0) -> int | None:
+RDAP_MAX_BYTES = 256 * 1024
+RDAP_MAX_REDIRECTS = 3
+
+
+class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """RDAP redirects: HTTPS only, at most RDAP_MAX_REDIRECTS hops."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlparse(newurl).scheme != "https":
+            raise urllib.error.URLError("RDAP redirect left HTTPS")
+        if getattr(req, "_rdap_hops", 0) >= RDAP_MAX_REDIRECTS:
+            raise urllib.error.URLError("too many RDAP redirects")
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            new._rdap_hops = getattr(req, "_rdap_hops", 0) + 1
+        return new
+
+
+def _rdap_open(req, timeout):
+    opener = urllib.request.build_opener(_BoundedRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
+def fetch_domain_age_days(domain: str, timeout: float = 8.0,
+                          opener=None, now=None) -> int | None:
     """
     Domain age in days via RDAP (the modern WHOIS), or None if unknown.
     Idade do domínio em dias via RDAP (o WHOIS moderno), ou None se desconhecida.
-    Note: some registries (e.g. registro.br) may refuse automated queries.
+
+    Bounded (PHISH-009): overall deadline, 256 KB response cap, at most
+    3 HTTPS redirects, structure/date validation. Only the normalized,
+    IDNA-encoded registrable domain is sent, quoted in the path. A
+    future registration date is unreliable data, not a new domain:
+    it returns None and adds no risk points. Note: some registries
+    (e.g. registro.br) may refuse automated queries.
     """
-    url = f"https://rdap.org/domain/{domain}"
+    try:
+        normalized = domain.strip().lower().rstrip(".").encode("idna").decode("ascii")
+    except (UnicodeError, AttributeError):
+        return None
+    if not normalized or "." not in normalized:
+        return None
+    url = f"https://rdap.org/domain/{quote(normalized, safe='')}"
     req = urllib.request.Request(url, headers={
         "Accept": "application/rdap+json",
         "User-Agent": "phish-or-not/0.3.1 (+https://github.com/0x52r/phish-or-not)"})
+    deadline = time.monotonic() + timeout
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        with (opener or _rdap_open)(req, remaining) as resp:
+            body = resp.read(RDAP_MAX_BYTES + 1)
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
-    for event in data.get("events", []):
-        if event.get("eventAction") == "registration":
-            raw = str(event.get("eventDate", "")).replace("Z", "+00:00")
-            try:
-                registered = datetime.fromisoformat(raw)
-            except ValueError:
-                return None
-            if registered.tzinfo is None:
-                registered = registered.replace(tzinfo=timezone.utc)
-            return max(0, (datetime.now(timezone.utc) - registered).days)
+    if len(body) > RDAP_MAX_BYTES or time.monotonic() > deadline:
+        return None
+    try:
+        data = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+        return None
+    for event in data["events"]:
+        if not isinstance(event, dict) or event.get("eventAction") != "registration":
+            continue
+        raw = event.get("eventDate")
+        if not isinstance(raw, str):
+            return None
+        try:
+            registered = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if registered.tzinfo is None:
+            registered = registered.replace(tzinfo=timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if registered > current:
+            return None  # future date: unreliable, never "0 days"
+        return (current - registered).days
     return None
-
 
 def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
             check_age: bool = True, age_provider=None) -> Report:
@@ -780,6 +839,12 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
     #     Skipped for shorteners: the destination's age is what matters.
     if check_age and domain and host not in SHORTENERS and not parsed_input.has_credentials:
         age_days = (age_provider or fetch_domain_age_days)(domain)
+        report.domain_age_status = "ok" if age_days is not None else "unknown"
+        report.domain_age_days = age_days
+        if age_days is None:
+            report.add(0,
+                       "Não consegui confirmar a idade do domínio (RDAP indisponível) — isso não conta nem a favor nem contra.",
+                       "Couldn't confirm the domain's age (RDAP unavailable) — that counts neither for nor against it.")
         if age_days is not None:
             if age_days < 30:
                 report.add(25,

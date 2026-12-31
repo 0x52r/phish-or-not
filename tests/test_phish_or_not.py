@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import phish_or_not as phish
 from phish_or_not import BRANDS, analyze as _analyze
 
 
@@ -504,6 +505,76 @@ def test_psl_snapshot_integrity():
     assert hashlib.sha256(data).hexdigest() == meta["sha256"]
     assert meta["version"] in data.decode("utf-8", "ignore")
     assert meta["license"] == "MPL-2.0"
+
+
+
+class _FakeResp:
+    def __init__(self, body): self._body = body
+    def read(self, n=-1): return self._body[:n] if n and n > 0 else self._body
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+def _rdap_opener(body, seen=None):
+    def opener(req, timeout):
+        if seen is not None: seen.append(req.full_url)
+        if isinstance(body, Exception): raise body
+        return _FakeResp(body)
+    return opener
+
+
+def test_rdap_valid_and_quoted_domain():
+    import json as _json
+    from datetime import datetime, timezone
+    seen = []
+    body = _json.dumps({"events": [{"eventAction": "registration",
+                                     "eventDate": "2026-12-01T00:00:00Z"}]}).encode()
+    age = phish.fetch_domain_age_days(
+        "München.example", opener=_rdap_opener(body, seen),
+        now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    assert age == 30, age
+    assert seen == ["https://rdap.org/domain/xn--mnchen-3ya.example"], seen
+
+
+def test_rdap_unreliable_data_is_unknown_not_risk():
+    import json as _json, urllib.error
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    cases = [
+        _json.dumps({"events": [{"eventAction": "registration",
+                                 "eventDate": "2027-06-01T00:00:00Z"}]}).encode(),  # future
+        _json.dumps({"events": "nope"}).encode(),
+        _json.dumps({"events": [{"eventAction": "registration", "eventDate": 42}]}).encode(),
+        b"not json",
+        b"x" * (phish.RDAP_MAX_BYTES + 1),  # oversized
+        urllib.error.HTTPError("u", 429, "rate", {}, None),
+        TimeoutError("slow"),
+    ]
+    for body in cases:
+        assert phish.fetch_domain_age_days("example.com", opener=_rdap_opener(body), now=now) is None, body[:40]
+    # unknown age: status distinct, zero points, no crash
+    report = phish.analyze("https://example.com", resolve=False, check_age=True, age_provider=lambda d: None)
+    assert report.domain_age_status == "unknown" and report.score == 0
+    assert report.to_dict()["domain_age_status"] == "unknown"
+    skipped = phish.analyze("https://example.com", resolve=False, check_age=False)
+    assert skipped.domain_age_status == "skipped"
+
+
+def test_rdap_redirects_bounded_https_only():
+    import urllib.error, urllib.request
+    handler = phish._BoundedRedirectHandler()
+    req = urllib.request.Request("https://rdap.org/domain/example.com")
+    try:
+        handler.redirect_request(req, None, 302, "Found", {}, "http://evil.example/")
+        raise AssertionError("http redirect allowed")
+    except urllib.error.URLError:
+        pass
+    req._rdap_hops = phish.RDAP_MAX_REDIRECTS
+    try:
+        handler.redirect_request(req, None, 302, "Found", {}, "https://rdap.example/")
+        raise AssertionError("redirect budget exceeded")
+    except urllib.error.URLError:
+        pass
 
 
 if __name__ == "__main__":
