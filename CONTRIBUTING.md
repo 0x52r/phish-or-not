@@ -32,6 +32,9 @@ No external dependencies. Python 3.10+.
 
 - Type hints where practical
 - Comments in both EN and PT when they explain non-obvious decisions
-- Keep the single-file design for now (v0.x). Larger refactors can wait for v1.
+- Keep the design small: one module plus the pinned Public Suffix List
+  snapshot (`public_suffix_list.dat`, MPL-2.0; refresh with
+  `tools/update_public_suffix_list.py` and review the diff). No runtime
+  dependencies and no runtime network fetch for reference data.
 
 Questions? Open an issue.

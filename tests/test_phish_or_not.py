@@ -471,6 +471,41 @@ def test_cli_invalid_input_exit_2():
     assert main(["https://example.com/", "--offline"]) == 0
 
 
+
+# --- PHISH-004: Public Suffix List -----------------------------------------
+
+def test_registrable_domain_psl_corpus():
+    from phish_or_not import registrable_domain
+    cases = {
+        "www.nubank.com.br": "nubank.com.br",       # BR
+        "detran.sp.gov.br": "detran.sp.gov.br",     # BR state gov
+        "www.example.co.uk": "example.co.uk",       # international
+        "foo.github.io": "foo.github.io",           # private section
+        "a.b.vercel.app": "b.vercel.app",           # private section
+        "example.com": "example.com",
+        "example.unknowntld": "example.unknowntld", # PSL default rule
+        "a.www.ck": "www.ck",                       # exception !www.ck
+        "x.y.ck": "x.y.ck",                         # wildcard *.ck
+        "a.city.kawasaki.jp": "city.kawasaki.jp",   # exception
+        "a.b.kawasaki.jp": "a.b.kawasaki.jp",       # wildcard
+        "com.br": "",                               # bare suffix
+        "192.168.0.1": "",                          # IP literal
+        "metadata": "",                             # single label
+    }
+    for host, expected in cases.items():
+        assert registrable_domain(host) == expected, host
+
+
+def test_psl_snapshot_integrity():
+    import hashlib, json, os
+    root = os.path.join(os.path.dirname(__file__), "..")
+    data = open(os.path.join(root, "public_suffix_list.dat"), "rb").read()
+    meta = json.load(open(os.path.join(root, "public_suffix_list.json")))
+    assert hashlib.sha256(data).hexdigest() == meta["sha256"]
+    assert meta["version"] in data.decode("utf-8", "ignore")
+    assert meta["license"] == "MPL-2.0"
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(globals().items())
              if name.startswith("test_") and callable(fn)]

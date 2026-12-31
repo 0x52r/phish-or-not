@@ -191,14 +191,99 @@ def levenshtein(a: str, b: str) -> int:
     return previous[-1]
 
 
+# ---------------------------------------------------------------------------
+# Public Suffix List / Lista de Sufixos Públicos (PHISH-004)
+# ---------------------------------------------------------------------------
+# Pinned snapshot in public_suffix_list.dat next to this module (MPL-2.0;
+# VERSION/COMMIT in its header, SHA-256 in public_suffix_list.json).
+# Private-section suffixes (github.io, vercel.app, ...) count as public
+# suffixes here: a hosted subdomain is its own registrable domain, which
+# is exactly the boundary brand comparison and RDAP need. Update with
+# tools/update_public_suffix_list.py; never fetched at runtime.
+
+_PSL_RULES: tuple[frozenset, frozenset, frozenset] | None = None
+
+
+def _psl_rules() -> tuple[frozenset, frozenset, frozenset]:
+    """(exact, wildcard, exception) rule sets, IDNA-normalized, cached."""
+    global _PSL_RULES
+    if _PSL_RULES is not None:
+        return _PSL_RULES
+    import os
+    # Source checkout / Vercel bundle: next to this module. Installed
+    # wheel: setuptools data-files lands it at sys.prefix (pyproject).
+    candidates = [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "public_suffix_list.dat"),
+        os.path.join(sys.prefix, "public_suffix_list.dat"),
+    ]
+    path = next((c for c in candidates if os.path.exists(c)), candidates[0])
+    exact, wildcard, exception = set(), set(), set()
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            rule = line.strip()
+            if not rule or rule.startswith("//"):
+                continue
+            target = exact
+            if rule.startswith("!"):
+                rule, target = rule[1:], exception
+            elif rule.startswith("*."):
+                rule, target = rule[2:], wildcard
+            try:
+                rule = rule.encode("idna").decode("ascii")
+            except (UnicodeError, ValueError):
+                continue
+            target.add(rule)
+    _PSL_RULES = (frozenset(exact), frozenset(wildcard), frozenset(exception))
+    return _PSL_RULES
+
+
+def public_suffix(host: str) -> str:
+    """Longest public suffix of host per the pinned PSL ("" if none).
+
+    Unknown TLDs fall back to the PSL default rule: the last label is
+    the public suffix.
+    """
+    host = host.lower().rstrip(".")
+    labels = host.split(".")
+    if len(labels) < 2:
+        return ""
+    exact, wildcard, exception = _psl_rules()
+    best = ""
+    for i in range(len(labels)):
+        candidate = ".".join(labels[i:])
+        if candidate in exception:
+            # Exception: suffix is the rule minus its leftmost label.
+            return ".".join(labels[i + 1:])
+        if candidate in exact and len(candidate) > len(best):
+            best = candidate
+        if i + 1 < len(labels) and ".".join(labels[i + 1:]) in wildcard:
+            wild = candidate
+            if len(wild) > len(best):
+                best = wild
+    return best or labels[-1]
+
+
 def registrable_domain(host: str) -> str:
-    """Aproxima o domínio principal / Approximates the registrable domain."""
-    parts = host.split(".")
-    if len(parts) >= 3 and parts[-2] in {"com", "gov", "net", "org", "edu"} and len(parts[-1]) == 2:
-        return ".".join(parts[-3:])
-    if len(parts) >= 2:
-        return ".".join(parts[-2:])
-    return host
+    """Domínio registrável (eTLD+1) / Registrable domain (eTLD+1).
+
+    "" for IP literals, single labels and bare public suffixes — none
+    of those is a registered domain.
+    """
+    host = host.lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return ""
+    except ValueError:
+        pass
+    suffix = public_suffix(host)
+    if not suffix or host == suffix:
+        return ""
+    labels = host.split(".")
+    suffix_labels = suffix.count(".") + 1
+    if len(labels) <= suffix_labels:
+        return ""
+    return ".".join(labels[-(suffix_labels + 1):])
 
 
 # ---------------------------------------------------------------------------
@@ -586,7 +671,7 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
                    f"The '.{tld}' ending is heavily used by scam sites (cheap and disposable).")
 
     # 7. Subdomínios demais / Too many subdomains
-    subdomains = host[: -len(domain)].strip(".") if host != domain else ""
+    subdomains = host[: -len(domain)].strip(".") if domain and host != domain else ""
     if subdomains and len(subdomains.split(".")) >= 2:
         report.add(15, f"Muitos subdomínios ('{subdomains}.') — truque para o nome parecer oficial.",
                    f"Many subdomains ('{subdomains}.') — a trick to make the name look official.")
