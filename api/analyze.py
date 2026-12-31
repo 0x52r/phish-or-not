@@ -8,8 +8,9 @@ Security notes / Notas de segurança:
 - The submitted URL is analyzed, never stored and never logged here.
   A URL enviada é analisada, nunca armazenada nem registrada aqui.
 - Redirect resolution only runs for known shorteners (the CLI default),
-  HEAD requests only, and every hop must resolve to a public IP
-  (see phish_or_not._host_is_public) — SSRF hygiene for a public endpoint.
+  HEAD requests only, and every hop connects only to a validated public
+  address (see phish_or_not.resolve_redirects_detailed) — SSRF hygiene
+  for a public endpoint.
 - URLs carrying credentials (user:pass@host) are analyzed offline:
   we never replay someone's credentials to a third-party server.
 - Best-effort per-IP rate limit (in-memory, per instance). It raises the
@@ -29,7 +30,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from phish_or_not import analyze, fetch_domain_age_days, resolve_redirects  # noqa: E402
+from phish_or_not import analyze, fetch_domain_age_days, resolve_redirects_detailed  # noqa: E402
 
 MAX_BODY_BYTES = 4096
 MAX_URL_CHARS = 2048
@@ -75,7 +76,7 @@ def handle_analyze(payload: object, analyzer=analyze) -> tuple[int, dict]:
         url,
         # Shorteners only (analyzer default); never with embedded credentials.
         resolve=False if has_credentials else None,
-        resolver=lambda u: resolve_redirects(u, max_hops=5, timeout=3.0),
+        resolver=lambda u: resolve_redirects_detailed(u, max_hops=5, timeout=3.0, total_timeout=8.0),
         check_age=True,
         age_provider=lambda d: fetch_domain_age_days(d, timeout=4.0),
     )
