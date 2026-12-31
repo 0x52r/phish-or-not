@@ -39,3 +39,6 @@ phish-or-not = "phish_or_not:main"
 
 [tool.setuptools]
 py-modules = ["phish_or_not"]
+
+[tool.setuptools.data-files]
+"." = ["public_suffix_list.dat", "public_suffix_list.json"]
