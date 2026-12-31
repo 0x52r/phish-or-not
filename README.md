@@ -42,11 +42,15 @@ Output:
 
 Portuguese output: `--lang pt` · Both languages: `--lang both` · JSON output: `--json` · Follow redirects on any link: `--resolve` · Offline mode: `--offline`
 
-## Web version (v0.4) — live 🎣
+## Web version (v0.4)
 
-**[phish-or-not-0x52r.vercel.app](https://phish-or-not-0x52r.vercel.app)** — paste a link, get a shareable verdict page, no install. The page (`index.html`) is static and tracker-free; analysis runs in a Python serverless function (`api/analyze.py`) that reuses the exact same heuristics as the CLI, so both always agree.
+The web app and CLI use the same scoring rules. Results can differ when input validation, network settings or available registration data differ.
 
-Privacy by design: the submitted link is analyzed, never stored or logged; shareable verdict links carry the analyzed URL in the `#fragment`, which browsers never send to the server. Redirect resolution only runs for known shorteners, with HEAD requests to public IPs only (SSRF hygiene), and URLs with embedded credentials are analyzed offline.
+**Privacy:** The web app sends the submitted URL to its API. It can check domain age through RDAP and follow redirects for known shorteners. When the URL contains credentials, the API disables redirect resolution, but a domain lookup may still occur.
+
+The page can retain the original URL in its address fragment. That fragment can appear in browser history or in a shared link. Do not submit or share private URLs, passwords or access tokens. For local analysis without network lookups, use the CLI with `--offline`.
+
+[Open the web app](https://phish-or-not-0x52r.vercel.app)
 
 Deployed on Vercel (`vercel.json` wires the function and security headers). Connecting this repository in Vercel enables automatic deploys on every push, with a preview URL per branch/PR.
 
@@ -107,11 +111,15 @@ python3 phish_or_not.py "http://nubank-seguro-login.xyz/verifique-sua-senha" --l
 
 Saída JSON: `--json` · Seguir redirecionamentos: `--resolve` · Modo offline: `--offline`
 
-### Versão web (v0.4) — no ar 🎣
+### Versão web (v0.4)
 
-**[phish-or-not-0x52r.vercel.app](https://phish-or-not-0x52r.vercel.app)** — cole um link e receba uma página de veredito compartilhável, sem instalar nada. A página (`index.html`) é estática e sem rastreadores; a análise roda numa função serverless em Python (`api/analyze.py`) que reaproveita exatamente as mesmas heurísticas da CLI, então os dois sempre concordam.
+A aplicação web e a linha de comando usam as mesmas regras de pontuação. Os resultados podem divergir quando a validação da entrada, as configurações de rede ou os dados de registro disponíveis forem diferentes.
 
-Privacidade por desenho: o link enviado é analisado, nunca armazenado nem registrado em log; o link de veredito compartilhável carrega a URL analisada no `#fragmento`, que o navegador nunca envia ao servidor. A resolução de redirecionamentos só roda para encurtadores conhecidos, com requisições HEAD apenas para IPs públicos (higiene anti-SSRF), e URLs com credenciais embutidas são analisadas offline.
+**Privacidade:** A aplicação web envia a URL informada à API. Ela pode consultar a idade do domínio por RDAP e seguir redirecionamentos de encurtadores conhecidos. Quando a URL contém credenciais, a API desativa o seguimento de redirecionamentos, mas ainda pode consultar o domínio.
+
+A página pode manter a URL original no fragmento do endereço. Esse fragmento pode aparecer no histórico do navegador ou em um link compartilhado. Não envie nem compartilhe URLs privadas, senhas ou tokens de acesso. Para análise local sem consultas de rede, use a linha de comando com `--offline`.
+
+[Abrir a aplicação web](https://phish-or-not-0x52r.vercel.app)
 
 Publicado na Vercel (o `vercel.json` configura a função e os cabeçalhos de segurança). Conectar este repositório na Vercel ativa deploy automático a cada push, com URL de preview por branch/PR.
 

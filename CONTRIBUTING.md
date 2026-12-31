@@ -4,7 +4,7 @@ Thanks for considering a contribution. This tool aims to stay **simple, dependen
 
 ## Ways to help
 
-- Report false positives / false negatives with a real (or realistic) example URL
+- Report false positives and false negatives with synthetic or redacted examples. Never include live credentials, access tokens, private URLs or personal data in a public issue.
 - Suggest new brands commonly impersonated in Brazil or elsewhere
 - Improve explanations so they stay clear for non-technical users
 - Add tests for edge cases
