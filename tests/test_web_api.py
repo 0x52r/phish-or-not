@@ -200,6 +200,26 @@ def test_load_harness_metrics_have_no_urls():
         assert s["server_errors_5xx"] == 0 and s["timeouts"] == 0
 
 
+
+def test_extension_minimal_permissions_no_idle_traffic():
+    # PHISH-011: documented permissions only; background never fetches.
+    import json as _json
+    root = os.path.join(os.path.dirname(__file__), "..", "extension")
+    with open(os.path.join(root, "manifest.json")) as fh:
+        manifest = _json.load(fh)
+    assert manifest["manifest_version"] == 3
+    assert sorted(manifest["permissions"]) == ["contextMenus", "storage"]
+    assert manifest["host_permissions"] == [
+        "https://phish-or-not-0x52r.vercel.app/*"]
+    assert "content_scripts" not in manifest
+    with open(os.path.join(root, "background.js")) as fh:
+        background = fh.read()
+    assert "fetch(" not in background
+    with open(os.path.join(root, "popup.js")) as fh:
+        popup = fh.read()
+    assert "innerHTML" not in popup
+
+
 if __name__ == "__main__":
     failures = 0
     tests = [(name, fn) for name, fn in sorted(globals().items())
