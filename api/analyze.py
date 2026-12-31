@@ -11,10 +11,12 @@ Security notes / Notas de segurança:
   HEAD requests only, and every hop connects only to a validated public
   address (see phish_or_not.resolve_redirects_detailed) — SSRF hygiene
   for a public endpoint.
-- For URLs with embedded credentials, the API skips redirect resolution.
-  It may still query the domain’s registration date via RDAP.
-- Para URLs com credenciais embutidas, a API não segue redirecionamentos.
-  Ainda pode consultar a data de registro do domínio via RDAP.
+- URLs with embedded credentials stay fully offline in both entry
+  points (no redirect resolution, no RDAP), under the shared
+  phish_or_not.parse_url_input contract.
+- URLs com credenciais embutidas ficam totalmente offline nas duas
+  entradas (sem redirecionamentos, sem RDAP), pelo contrato compartilhado
+  phish_or_not.parse_url_input.
 - Rate limiting is enforced first at the platform edge (Vercel WAF rule:
   30 requests / 600s per IP on POST /api/analyze, fixed window, 429;
   counters are per region — see SECURITY.md). The in-function limiter
@@ -42,7 +44,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from phish_or_not import analyze, fetch_domain_age_days, resolve_redirects_detailed  # noqa: E402
+from phish_or_not import InvalidURL, analyze, fetch_domain_age_days, parse_url_input, resolve_redirects_detailed  # noqa: E402
 
 MAX_BODY_BYTES = 4096
 MAX_URL_CHARS = 2048
@@ -133,24 +135,14 @@ def handle_analyze(payload: object, analyzer=analyze) -> tuple[int, dict]:
     url = payload.get("url")
     if not isinstance(url, str):
         return 400, {"error": "missing_url"}
-    url = url.strip()
-    if not url or len(url) > MAX_URL_CHARS:
+    try:
+        parsed_input = parse_url_input(url)
+    except InvalidURL:
         return 400, {"error": "invalid_url"}
-    if any(ord(c) < 0x20 or c.isspace() for c in url):
-        return 400, {"error": "invalid_url"}
-
-    scheme_match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):(?!\d)", url)
-    if scheme_match and scheme_match.group(1).lower() not in ("http", "https"):
-        return 400, {"error": "invalid_url"}
-    parsed = urlparse(url if "://" in url else "http://" + url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return 400, {"error": "invalid_url"}
-
-    has_credentials = bool(parsed.username or parsed.password)
     report = analyzer(
         url,
-        # Shorteners only (analyzer default); never with embedded credentials.
-        resolve=False if has_credentials else None,
+        # Shorteners only (analyzer default); credentials stay offline.
+        resolve=False if parsed_input.has_credentials else None,
         resolver=lambda u: resolve_redirects_detailed(u, max_hops=5, timeout=3.0, total_timeout=8.0),
         check_age=True,
         age_provider=lambda d: fetch_domain_age_days(d, timeout=4.0),

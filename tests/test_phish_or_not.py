@@ -408,6 +408,69 @@ def test_resolver_rejects_single_label_hosts():
     assert len(connect.calls) == 1
 
 
+
+# --- PHISH-005: shared URL input contract ---------------------------------
+
+VALID_URLS = [
+    ("https://www.Example.COM./path", "https", "www.example.com", False),
+    ("http://example.com:8080/", "http", "example.com", False),
+    ("example.com/login", "https", "example.com", True),
+    ("example.com:8443/login", "https", "example.com", True),
+    ("https://[2001:db8::1]/", "https", "2001:db8::1", False),
+    ("https://münchen.example/", "https", "xn--mnchen-3ya.example", False),
+    ("https://user:pass@example.com/", "https", "example.com", False),
+]
+
+INVALID_URLS = [
+    "", "   ", "https://", "https:///path", "ftp://example.com/",
+    "javascript:alert(1)", "https:example.com", "exa mple.com",
+    "https://example.com:0/", "https://example.com:65536/",
+    "https://example.com:99999/", "https://.example.com/",
+    "https://example..com/", "x" * 2049,
+]
+
+
+def test_url_input_valid_table_normalizes():
+    from phish_or_not import parse_url_input
+    for raw, scheme, host, assumed in VALID_URLS:
+        parsed = parse_url_input(raw)
+        assert (parsed.scheme, parsed.host, parsed.scheme_assumed) == \
+            (scheme, host, assumed), raw
+
+
+def test_url_input_invalid_table_rejected():
+    from phish_or_not import InvalidURL, parse_url_input
+    for raw in INVALID_URLS:
+        try:
+            parse_url_input(raw)
+        except InvalidURL:
+            continue
+        raise AssertionError(f"accepted invalid input: {raw!r}")
+
+
+def test_scheme_less_is_not_scored_as_http():
+    report = analyze("example.com/login", resolve=False)
+    assert report.scheme_assumed
+    assert not any("does not use HTTPS" in f.en for f in report.findings)
+    explicit = analyze("http://example.com/login", resolve=False)
+    assert any("does not use HTTPS" in f.en for f in explicit.findings)
+
+
+def test_credentials_never_touch_network():
+    def exploding(*args, **kwargs):
+        raise AssertionError("network provider called for credential URL")
+    report = analyze("https://www.google.com@evil.example.com/",
+                     resolve=True, resolver=exploding,
+                     check_age=True, age_provider=exploding)
+    assert report.score >= 35
+
+
+def test_cli_invalid_input_exit_2():
+    from phish_or_not import main
+    assert main(["ftp://example.com/"]) == 2
+    assert main(["https://example.com/", "--offline"]) == 0
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(globals().items())
              if name.startswith("test_") and callable(fn)]
