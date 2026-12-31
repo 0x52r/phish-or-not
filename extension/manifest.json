@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "phish-or-not",
+  "version": "0.1.0",
+  "description": "On-demand link check. Nothing is sent until you confirm. / Verificação de link sob demanda. Nada é enviado até você confirmar.",
+  "permissions": ["contextMenus", "storage"],
+  "host_permissions": ["https://phish-or-not-0x52r.vercel.app/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "phish-or-not" }
+}
