@@ -130,6 +130,31 @@ def test_client_ip_identity():
     assert web._client_ip({}, "203.0.113.7") == "203.0.113.7"
 
 
+
+def test_api_agrees_with_cli_on_normalized_hosts():
+    from phish_or_not import analyze as real_analyze
+    cases = [
+        ("https://www.Example.COM./path", "www.example.com", False),
+        ("example.com/login", "example.com", True),
+        ("https://[2001:db8::1]/", "2001:db8::1", False),
+        ("https://münchen.example/", "xn--mnchen-3ya.example", False),
+    ]
+    for raw, host, assumed in cases:
+        status, body = web.handle_analyze(
+            {"url": raw},
+            analyzer=lambda u, **kw: real_analyze(u, resolve=False, check_age=False))
+        assert status == 200, raw
+        assert body["host"] == host and body["scheme_assumed"] is assumed, raw
+
+
+def test_api_rejects_shared_invalid_table():
+    for raw in ["https://", "ftp://example.com/", "https:example.com",
+                "exa mple.com", "https://example.com:0/",
+                "https://example.com:65536/", "https://.example.com/"]:
+        status, body = web.handle_analyze({"url": raw})
+        assert status == 400 and body == {"error": "invalid_url"}, raw
+
+
 if __name__ == "__main__":
     failures = 0
     tests = [(name, fn) for name, fn in sorted(globals().items())

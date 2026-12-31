@@ -141,6 +141,8 @@ class Report:
     # True only when the final destination was actually visited and verified;
     # False when resolution stopped early; None when it never ran.
     redirect_complete: bool | None = None
+    # True when the input had no scheme and HTTPS was assumed (PHISH-005).
+    scheme_assumed: bool = False
 
     def add(self, points: int, pt: str, en: str) -> None:
         self.score += points
@@ -167,6 +169,7 @@ class Report:
             "level": {"en": level_en, "pt": level_pt},
             "redirect_chain": self.chain,
             "redirect_complete": self.redirect_complete,
+            "scheme_assumed": self.scheme_assumed,
             "findings": [
                 {"points": f.points, "en": f.en, "pt": f.pt}
                 for f in sorted(self.findings, key=lambda x: -x.points)
@@ -196,6 +199,81 @@ def registrable_domain(host: str) -> str:
     if len(parts) >= 2:
         return ".".join(parts[-2:])
     return host
+
+
+# ---------------------------------------------------------------------------
+# URL input contract / Contrato de entrada de URL (PHISH-005)
+# ---------------------------------------------------------------------------
+# One parser for CLI, web API and resolver, so the same input always gets
+# the same scheme and host — or the same stable rejection, offline.
+# Scheme-less links assume HTTPS everywhere (recorded as scheme_assumed);
+# credential-bearing URLs are valid input but must stay fully offline.
+
+MAX_URL_CHARS = 2048
+
+
+class InvalidURL(ValueError):
+    """Input that is not a usable HTTP(S) URL; never touches the network."""
+
+
+@dataclass(frozen=True)
+class ParsedURL:
+    url: str                 # normalized URL (scheme always present)
+    scheme: str              # "http" | "https"
+    host: str                # normalized: lowercase, IDNA, no trailing dot
+    port: int | None
+    has_credentials: bool
+    scheme_assumed: bool
+
+
+def parse_url_input(raw: object) -> ParsedURL:
+    """Validate and normalize one user-supplied URL, or raise InvalidURL."""
+    if not isinstance(raw, str):
+        raise InvalidURL("url must be a string")
+    url = raw.strip()
+    if not url or len(url) > MAX_URL_CHARS:
+        raise InvalidURL("url is empty or too long")
+    if any(ord(c) < 0x20 or c.isspace() for c in url):
+        raise InvalidURL("url contains whitespace or control characters")
+    scheme_match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):(?!\d)", url)
+    scheme_assumed = "://" not in url
+    if scheme_match and scheme_match.group(1).lower() not in ("http", "https"):
+        raise InvalidURL(f"unsupported scheme: {scheme_match.group(1).lower()}")
+    if scheme_assumed:
+        # A bare "https:example.com" is not scheme-less; reject it rather
+        # than guessing. Host:port (digit after colon) stays scheme-less.
+        if scheme_match:
+            raise InvalidURL("scheme without '//' is not a usable URL")
+        url = "https://" + url
+    try:
+        parsed = urlparse(url)
+        port = parsed.port  # raises on out-of-range / non-numeric port
+    except ValueError as exc:
+        raise InvalidURL(str(exc)) from exc
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise InvalidURL(f"unsupported scheme: {parsed.scheme.lower()}")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        raise InvalidURL("url has no host")
+    if port is not None and not 1 <= port <= 65535:
+        raise InvalidURL("port out of range")
+    try:
+        ipaddress.ip_address(host)  # IPv4/IPv6 literal: already normalized
+    except ValueError:
+        try:
+            host = host.encode("idna").decode("ascii")
+        except (UnicodeError, ValueError) as exc:
+            raise InvalidURL("host is not valid IDNA") from exc
+        if not host or ".." in host or host.startswith((".", "-")):
+            raise InvalidURL("host is malformed")
+    return ParsedURL(
+        url=url,
+        scheme=parsed.scheme.lower(),
+        host=host,
+        port=port,
+        has_credentials=bool(parsed.username or parsed.password),
+        scheme_assumed=scheme_assumed,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -389,8 +467,10 @@ def resolve_redirects_detailed(url: str, max_hops: int = 10, timeout: float = 8.
     Segue a cadeia com requisições HEAD (sem baixar conteúdo da página),
     conectando apenas a endereços públicos validados.
     """
-    if "://" not in url:
-        url = "https://" + url
+    try:
+        url = parse_url_input(url).url
+    except InvalidURL:
+        return RedirectResolution(reason="invalid_url", blocked=True)
     result = RedirectResolution()
     deadline = _clock() + total_timeout
     current = url
@@ -459,18 +539,13 @@ def fetch_domain_age_days(domain: str, timeout: float = 8.0) -> int | None:
 
 def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
             check_age: bool = True, age_provider=None) -> Report:
-    url = raw_url.strip()
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
-        url = "http://" + url
+    parsed_input = parse_url_input(raw_url)  # raises InvalidURL, offline
+    url = parsed_input.url
     parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    report = Report(url=raw_url.strip(), host=host)
+    host = parsed_input.host
+    report = Report(url=raw_url.strip(), host=host,
+                    scheme_assumed=parsed_input.scheme_assumed)
     full = unquote(url).lower()
-
-    if not host:
-        report.add(50, "Não consegui identificar o domínio do link.",
-                   "Could not identify the link's domain.")
-        return report
 
     domain = registrable_domain(host)
     labels = host.split(".")
@@ -603,7 +678,7 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
 
     # 12. Idade do domínio / Domain age (v0.3) — golpe usa domínio recém-criado.
     #     Skipped for shorteners: the destination's age is what matters.
-    if check_age and domain and host not in SHORTENERS:
+    if check_age and domain and host not in SHORTENERS and not parsed_input.has_credentials:
         age_days = (age_provider or fetch_domain_age_days)(domain)
         if age_days is not None:
             if age_days < 30:
@@ -625,7 +700,7 @@ def analyze(raw_url: str, resolve: bool | None = None, resolver=None,
 
     # 13. Resolver encurtador/redirecionamentos e pontuar o destino real.
     #     Resolve shorteners/redirects and score the real destination (v0.2).
-    should_resolve = (host in SHORTENERS) if resolve is None else resolve
+    should_resolve = ((host in SHORTENERS) if resolve is None else resolve) and not parsed_input.has_credentials
     if should_resolve:
         resolution = (resolver or resolve_redirects_detailed)(report.url)
         if isinstance(resolution, RedirectResolution):
@@ -731,8 +806,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="Never follow redirects (offline) / Nunca seguir redirecionamentos")
     args = parser.parse_args(argv)
     resolve = False if (args.no_resolve or args.offline) else (True if args.resolve else None)
-    report = analyze(args.url, resolve=resolve,
-                     check_age=not (args.no_age or args.offline))
+    try:
+        report = analyze(args.url, resolve=resolve,
+                         check_age=not (args.no_age or args.offline))
+    except InvalidURL:
+        print("Invalid URL: expected an http(s) link with a host. / "
+              "URL inválida: esperado um link http(s) com domínio.",
+              file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     else:
